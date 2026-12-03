@@ -1,0 +1,268 @@
+import itertools
+import math
+
+import pytest
+
+from routing.domain.models import RiskLevel, RouteOption, RouteRisk
+from routing.domain.ranking import (
+    format_duration,
+    ranking_key,
+    recommend,
+)
+
+L, M, H, S, NT = (
+    RiskLevel.LOW,
+    RiskLevel.MODERATE,
+    RiskLevel.HIGH,
+    RiskLevel.SEVERE,
+    RiskLevel.NO_TRAVEL,
+)
+
+
+def option(
+    route_id: str,
+    *,
+    nt: float = 0,
+    severe: float = 0,
+    high: float = 0,
+    unknown: float = 0,
+    avg: float | None = 0.5,
+    duration_min: float = 600,
+) -> RouteOption:
+    miles = {L: 0.0, M: 0.0, H: float(high), S: float(severe), NT: float(nt)}
+    miles[L] = max(0.0, 1000 - sum(miles.values()) - unknown)
+    risk = RouteRisk(
+        total_miles=1000,
+        miles_per_level=miles,
+        unknown_miles=unknown,
+        unknown_checkpoints=1 if unknown else 0,
+        avg_risk=avg,
+        blocked=nt > 0,
+    )
+    return RouteOption(route_id, f"Route {route_id}", duration_min * 60, risk)
+
+
+def winner(*options: RouteOption) -> str:
+    return recommend(list(options)).winner.route_id
+
+
+def test_no_travel_beats_everything() -> None:
+    # A has far more Severe and High miles and is slower, but B is blocked.
+    a = option("A", severe=300, high=300, avg=2.5, duration_min=900)
+    b = option("B", nt=5, avg=0.1, duration_min=500)
+    assert winner(a, b) == "A"
+
+
+def test_blocked_route_ranks_below_unblocked_even_with_zero_no_travel_miles() -> None:
+    # B's only No Travel checkpoint sits between two unknown segments, so it has 0 No Travel
+    # miles. On every other key it would beat A (fewer Severe/High miles, lower avg, faster).
+    a = option("A", severe=50, high=100, avg=1.2, duration_min=700)
+    b_risk = RouteRisk(
+        total_miles=1000,
+        miles_per_level={L: 980.0, M: 0.0, H: 0.0, S: 0.0, NT: 0.0},
+        unknown_miles=20,
+        unknown_checkpoints=2,
+        avg_risk=0.0,
+        blocked=True,
+    )
+    b = RouteOption("B", "Route B", 500 * 60, b_risk)
+    rec = recommend([b, a])
+    assert rec.winner.route_id == "A"
+    assert ranking_key(b) > ranking_key(a)
+    assert rec.reasons == [
+        "Route A avoids the No Travel conditions that block Route B; Route A is 3 h 20 min slower."
+    ]
+
+
+def test_fewest_severe_miles_first() -> None:
+    a = option("A", severe=38, high=0, avg=0.3, duration_min=500)
+    b = option("B", severe=0, high=200, avg=1.5, duration_min=700)
+    assert winner(a, b) == "B"
+
+
+def test_high_miles_when_severe_ties() -> None:
+    a = option("A", severe=10, high=50, avg=0.2, duration_min=500)
+    b = option("B", severe=10, high=20, avg=0.9, duration_min=700)
+    assert winner(a, b) == "B"
+
+
+def test_unknown_miles_when_high_ties() -> None:
+    a = option("A", high=20, unknown=80, avg=0.1, duration_min=500)
+    b = option("B", high=20, unknown=10, avg=0.9, duration_min=700)
+    assert winner(a, b) == "B"
+
+
+def test_average_risk_when_level_miles_tie() -> None:
+    a = option("A", high=20, avg=0.6, duration_min=500)
+    b = option("B", high=20, avg=0.4, duration_min=700)
+    assert winner(a, b) == "B"
+
+
+def test_duration_when_risk_ties() -> None:
+    a = option("A", high=20, avg=0.4, duration_min=700)
+    b = option("B", high=20, avg=0.4, duration_min=650)
+    assert winner(a, b) == "B"
+
+
+def test_route_id_is_the_final_tie_break() -> None:
+    a = option("A", high=20, avg=0.4, duration_min=650)
+    b = option("B", high=20, avg=0.4, duration_min=650)
+    assert winner(b, a) == "A"
+
+
+def test_tiny_differences_are_treated_as_ties() -> None:
+    # 0.04 mi of interpolation noise must not beat a 2-hour time saving.
+    a = option("A", severe=38.04, avg=0.4000001, duration_min=600)
+    b = option("B", severe=38.0, avg=0.4, duration_min=720)
+    assert winner(a, b) == "A"
+
+
+def test_unknown_average_ranks_last_on_that_key() -> None:
+    a = option("A", avg=None, duration_min=500)
+    b = option("B", avg=3.9, duration_min=900)
+    assert ranking_key(a)[5] == math.inf
+    assert winner(a, b) == "B"
+
+
+def test_result_does_not_depend_on_input_order() -> None:
+    routes = [
+        option("A", severe=10, duration_min=600),
+        option("B", severe=0, high=40, duration_min=650),
+        option("C", severe=0, high=40, duration_min=640),
+    ]
+    for perm in itertools.permutations(routes):
+        rec = recommend(list(perm))
+        assert [r.route_id for r in rec.ranked] == ["C", "B", "A"]
+
+
+def test_recommend_needs_at_least_one_route() -> None:
+    with pytest.raises(ValueError):
+        recommend([])
+
+
+def test_reason_for_severe_with_time_tradeoff() -> None:
+    a = option("A", severe=38, duration_min=600)
+    b = option("B", severe=0, duration_min=622)
+    assert recommend([a, b]).reasons == [
+        "Route B has 0 Severe miles vs 38 on Route A; it is 22 min slower."
+    ]
+
+
+def test_reason_when_winner_is_also_faster() -> None:
+    a = option("A", high=120, duration_min=700)
+    b = option("B", high=15, duration_min=610)
+    assert recommend([a, b]).reasons == [
+        "Route B has 15 High miles vs 120 on Route A; it is also 1 h 30 min faster."
+    ]
+
+
+def test_reason_for_blocked_vs_unblocked() -> None:
+    a = option("A", nt=42, duration_min=600)
+    b = option("B", severe=5, duration_min=600)
+    assert recommend([a, b]).reasons == [
+        "Route B avoids the No Travel conditions that block Route A; travel time is the same."
+    ]
+
+
+def test_reason_for_blocked_when_winner_is_also_faster() -> None:
+    a = option("A", nt=42, duration_min=660)
+    b = option("B", severe=5, duration_min=600)
+    assert recommend([a, b]).reasons == [
+        "Route B avoids the No Travel conditions that block Route A; Route B is also 1 h faster."
+    ]
+
+
+def test_reason_for_no_travel_miles_when_both_blocked() -> None:
+    a = option("A", nt=42, duration_min=600)
+    b = option("B", nt=7, duration_min=615)
+    assert recommend([a, b]).reasons[1] == (
+        "Route B has 7 No Travel miles vs 42 on Route A; it is 15 min slower."
+    )
+
+
+def test_reason_for_unknown_miles() -> None:
+    a = option("A", unknown=80, duration_min=600)
+    b = option("B", unknown=10, duration_min=630)
+    assert recommend([a, b]).reasons[0] == (
+        "Route B has 10 miles without a forecast vs 80 on Route A; it is 30 min slower."
+    )
+
+
+def test_reason_for_average_risk() -> None:
+    a = option("A", high=20, avg=0.62, duration_min=600)
+    b = option("B", high=20, avg=0.41, duration_min=605)
+    assert recommend([a, b]).reasons == [
+        "Route B and Route A have the same No Travel, Severe and High miles; "
+        "Route B has lower average risk (0.41 vs 0.62); it is 5 min slower."
+    ]
+
+
+def test_reason_for_duration() -> None:
+    a = option("A", high=20, avg=0.4, duration_min=700)
+    b = option("B", high=20, avg=0.4, duration_min=655)
+    assert recommend([a, b]).reasons == [
+        "Route B and Route A have the same weather risk; Route B is 45 min faster."
+    ]
+
+
+def test_reason_for_full_tie() -> None:
+    a = option("A", duration_min=600)
+    b = option("B", duration_min=600)
+    assert recommend([b, a]).reasons == [
+        "Route A and Route B are equal on weather risk and travel time; Route A is listed first."
+    ]
+
+
+def test_close_mileages_show_a_decimal() -> None:
+    a = option("A", severe=12.4, duration_min=600)
+    b = option("B", severe=12.1, duration_min=600)
+    assert recommend([a, b]).reasons[0].startswith("Route B has 12.1 Severe miles vs 12.4 on")
+
+
+def test_one_reason_per_other_route_in_rank_order() -> None:
+    a = option("A", severe=50)
+    b = option("B", severe=0, high=10)
+    c = option("C", severe=0, high=60)
+    reasons = recommend([a, b, c]).reasons
+    assert len(reasons) == 2
+    assert reasons[0].startswith("Route B has 10 High miles vs 60 on Route C")
+    assert reasons[1].startswith("Route B has 0 Severe miles vs 50 on Route A")
+
+
+def test_all_routes_blocked_adds_a_warning_first() -> None:
+    a = option("A", nt=40)
+    b = option("B", nt=10)
+    reasons = recommend([a, b]).reasons
+    assert reasons[0] == (
+        "Every route crosses No Travel conditions. Do not depart as planned; "
+        "Route B has the fewest No Travel miles."
+    )
+    assert reasons[1].startswith("Route B has 10 No Travel miles vs 40 on Route A")
+
+
+def test_winner_with_unknown_miles_gets_a_note() -> None:
+    a = option("A", severe=30, unknown=60)
+    b = option("B", unknown=60)
+    reasons = recommend([a, b]).reasons
+    assert (
+        reasons[-1] == "60 miles of Route B have no forecast yet (ETA beyond the forecast horizon)."
+    )
+
+
+def test_single_route() -> None:
+    assert recommend([option("A")]).reasons == ["Route A is the only route available."]
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [
+        (0, "0 min"),
+        (29, "0 min"),
+        (31, "1 min"),
+        (59 * 60, "59 min"),
+        (3600, "1 h"),
+        (5400, "1 h 30 min"),
+    ],
+)
+def test_format_duration(seconds: float, text: str) -> None:
+    assert format_duration(seconds) == text
