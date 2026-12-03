@@ -1,0 +1,46 @@
+# --- Personal / local planning ---
+*.md
+
+
+# --- macOS ---
+.DS_Store
+
+# --- Editors ---
+.vscode/
+.idea/
+*.swp
+
+# --- Environment / secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Python (backend) ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+db.sqlite3
+staticfiles/
+
+# --- AWS Lambda deploy artifacts ---
+.aws-sam/
+*.zip
+zappa_settings.json
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.log
+npm-debug.log*
+.vercel/
+
+# --- Claude Code local settings ---
+.claude/settings.local.json
