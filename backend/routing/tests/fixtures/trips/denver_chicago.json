@@ -1,0 +1,43 @@
+{
+  "recorded_at": "2026-12-03T19:21:45.170152+00:00",
+  "origin": {
+    "query": "Denver, CO",
+    "lat": 39.7392364,
+    "lon": -104.984862
+  },
+  "destination": {
+    "query": "Chicago, IL",
+    "lat": 41.8755616,
+    "lon": -87.6244212
+  },
+  "not_found_query": "Qwxzv Plmkt, Zz 00000",
+  "departure_iso": "2026-12-03T21:00:00+00:00",
+  "interval_miles": 50,
+  "routes": [
+    {
+      "distance_mi": 1005.4,
+      "car_duration_h": 17.83,
+      "synthetic": false,
+      "via": null
+    },
+    {
+      "distance_mi": 1113.3,
+      "car_duration_h": 19.9,
+      "synthetic": false,
+      "via": null
+    },
+    {
+      "distance_mi": 1066.8,
+      "car_duration_h": 19.61,
+      "synthetic": true,
+      "via": [
+        42.013228254250905,
+        -97.03677026402443
+      ]
+    }
+  ],
+  "weather_queries": 69,
+  "weather_locations": 57,
+  "weather_calls": 1,
+  "unknown_samples": 0
+}

@@ -1,0 +1,1 @@
+{"request":{"method":"GET","url":"https://nominatim.openstreetmap.org/search?countrycodes=us&format=jsonv2&limit=1&q=qwxzv+plmkt%2C+zz+00000"},"status":200,"content_type":"application/json","body":[]}

@@ -47,3 +47,9 @@ REST_FRAMEWORK = {
 TRUCK_DURATION_FACTOR = float(os.environ.get("TRUCK_DURATION_FACTOR", "1.10"))
 HAULCAST_LIVE_APIS = _env_bool("HAULCAST_LIVE_APIS", default=False)
 MAPBOX_TOKEN = os.environ.get("MAPBOX_TOKEN", "")
+# Nominatim's usage policy requires a User-Agent that identifies the application.
+HAULCAST_USER_AGENT = os.environ.get(
+    "HAULCAST_USER_AGENT", "Haulcast/1.0 (+https://github.com/toth2000/haulcast)"
+)
+# Nominatim countrycodes filter (comma-separated ISO codes). Empty = worldwide.
+HAULCAST_GEOCODE_COUNTRIES = os.environ.get("HAULCAST_GEOCODE_COUNTRIES", "us").strip()
