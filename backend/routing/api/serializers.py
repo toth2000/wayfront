@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from rest_framework import serializers
@@ -15,6 +15,7 @@ from routing.domain.models import RiskLevel, ScoredCheckpoint
 from routing.services.geometry import CONTINENTAL_US, BBox, in_bbox
 from routing.services.heatmap import Heatmap, validate_bbox
 from routing.services.trip_planner import (
+    PAST_GRACE,
     PickedPlace,
     PlannedRoute,
     RiskSegment,
@@ -24,6 +25,9 @@ from routing.services.trip_planner import (
 )
 
 INTERVALS = (10, 25, 50)
+# The heatmap starts at the plan's departure, which may have been "now" when the plan was
+# made; a retry after a busy weather service must not fail just because minutes have passed.
+HEATMAP_PAST_GRACE = timedelta(hours=3)
 
 LEVEL_KEYS = {
     RiskLevel.LOW: "low",
@@ -48,8 +52,10 @@ def parse_aware_datetime(value: str, field: str) -> datetime:
     return parsed
 
 
-def check_window(when: datetime, now: datetime, what: str) -> None:
-    error = departure_window_error(when, now, what)
+def check_window(
+    when: datetime, now: datetime, what: str, past_grace: timedelta = PAST_GRACE
+) -> None:
+    error = departure_window_error(when, now, what, past_grace)
     if error:
         raise serializers.ValidationError(error)
 
@@ -189,7 +195,7 @@ class HeatmapRequestSerializer(serializers.Serializer[dict[str, Any]]):
 
     def validate_start_hour_utc(self, value: str) -> datetime:
         start = parse_aware_datetime(value, "start_hour_utc")
-        check_window(start, self.context["now"], "Heatmap start")
+        check_window(start, self.context["now"], "Heatmap start", HEATMAP_PAST_GRACE)
         return start
 
 

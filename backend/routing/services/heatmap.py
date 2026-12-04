@@ -21,7 +21,9 @@ from routing.services.geometry import MAX_LAT, BBox
 
 HOURS = 49  # the slider covers 0..48 h after the departure hour
 MAX_POINTS = 250
-MAX_SPAN_DEG = 40.0  # wider boxes are not a trip corridor; refuse them to protect the quota
+# The contiguous US is ~58 degrees wide, so a coast-to-coast corridor plus its buffer must fit.
+# The point cap, not the span, bounds the quota; this only refuses boxes no trip could need.
+MAX_SPAN_DEG = 65.0
 
 
 class HourlyWeather(Protocol):

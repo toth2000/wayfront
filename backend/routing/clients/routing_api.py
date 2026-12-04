@@ -91,9 +91,15 @@ def parse_directions(data: object, service: str) -> list[Route]:
     if not isinstance(routes_data, list) or not routes_data:
         raise NoRouteError(service, "no route between these points")
     try:
-        return [_parse_route(r) for r in routes_data]
+        routes = [_parse_route(r) for r in routes_data]
     except (KeyError, TypeError, ValueError) as exc:
         raise InvalidResponseError(service, f"malformed route: {exc}") from exc
+    # Both ends can snap to the same road node (e.g. two places off the same remote road);
+    # such a "route" has no length to sample checkpoints along.
+    routes = [r for r in routes if r.distance_m > 0]
+    if not routes:
+        raise NoRouteError(service, "route has zero length")
+    return routes
 
 
 def _parse_route(data: dict[str, object]) -> Route:

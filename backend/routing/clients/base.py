@@ -128,6 +128,27 @@ def current_stats() -> CallStats | None:
     return _current_stats.get()
 
 
+# Absolute deadline on the monotonic clock for every external call in the current request.
+_deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "haulcast_deadline", default=None
+)
+
+
+@contextmanager
+def time_budget(seconds: float, *, clock: Callable[[], float] = time.monotonic) -> Iterator[None]:
+    """Cap the time all external calls inside the block may take, retries included.
+
+    Per-client timeouts and retries add up to more than the API gateway allows; without a
+    shared budget the function is killed mid-request and the browser gets a gateway error
+    with no CORS headers instead of a readable 504.
+    """
+    token = _deadline.set(clock() + seconds)
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
 def submit[**P, T](
     pool: Executor, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
 ) -> Future[T]:
@@ -183,17 +204,30 @@ def send_with_retries(
     backoff_s: float = DEFAULT_BACKOFF_S,
     limiter: RateLimiter | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
 ) -> httpx.Response:
     """Send ``request``, retrying timeouts, network errors and 5xx with exponential backoff.
 
     429 raises :class:`RateLimitedError` at once: quota limits do not clear in a second, and
     hammering a free service is what gets an app blocked. Any other response (2xx or 4xx) is
     returned so the caller can read the service's own error format.
+
+    Inside :func:`time_budget`, each attempt's timeout is cut to the time left, and no attempt
+    or retry starts once the budget is spent.
     """
+    deadline = _deadline.get()
     error: UpstreamError | None = None
     for attempt in range(retries + 1):
         if limiter is not None:
             limiter.acquire()
+        if deadline is not None:
+            remaining = deadline - clock()
+            if remaining <= 0:
+                raise error or UpstreamTimeoutError(service, "request time budget used up")
+            configured = client.timeout.read
+            request.extensions["timeout"] = httpx.Timeout(
+                remaining if configured is None else min(configured, remaining)
+            ).as_dict()
         stats = _current_stats.get()
         if stats is not None:
             stats.add_call(service)
@@ -212,6 +246,8 @@ def send_with_retries(
 
         if attempt < retries:
             delay = backoff_s * (2**attempt)
+            if deadline is not None and clock() + delay >= deadline:
+                break
             logger.warning(
                 "%s attempt %d failed (%s); retrying in %.1fs",
                 service,

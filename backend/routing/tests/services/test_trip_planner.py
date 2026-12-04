@@ -17,6 +17,7 @@ PLACES = {
     "a": GeocodeResult(40.0, -100.0, "Place A"),
     "b": GeocodeResult(40.0, -98.0, "Place B"),
     "near a": GeocodeResult(40.001, -100.001, "Next door to A"),
+    "anchorage": GeocodeResult(61.22, -149.9, "Anchorage, Alaska"),
 }
 
 
@@ -107,6 +108,16 @@ def test_calm_weather_picks_the_fastest_route() -> None:
         "weather_cache_misses": 0,
     }
     assert plan.fastest_route_id == "B"
+
+
+@pytest.mark.parametrize("field", ["origin", "destination"])
+def test_typed_place_outside_the_contiguous_us_is_rejected_before_routing(field: str) -> None:
+    routes = FakeRoutes([FAST])
+    trip = TripPlanner(FakeGeocoder(), routes, FakeWeather(calm))
+    with pytest.raises(TripInputError, match="outside the contiguous United States") as exc:
+        trip.plan(request(**{field: "Anchorage"}))
+    assert exc.value.field == field
+    assert routes.deadlines == []
 
 
 def test_all_routes_share_one_weather_lookup() -> None:

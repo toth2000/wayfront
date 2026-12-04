@@ -10,6 +10,7 @@ from routing.clients.base import (
     UpstreamTimeoutError,
     send_with_retries,
     submit,
+    time_budget,
     track_calls,
 )
 from routing.clients.fixtures import (
@@ -118,6 +119,62 @@ def test_limiter_is_acquired_before_every_attempt() -> None:
     transport = Scripted(httpx.Response(503), httpx.Response(200, json={}))
     send(transport, sleep=SleepRecorder(), limiter=limiter)
     assert limiter.acquired == 2
+
+
+# --- Request time budget ------------------------------------------------------------------
+
+
+def test_spent_budget_raises_before_any_call() -> None:
+    clock = FakeClock()
+    transport = Scripted(httpx.Response(200, json={}))
+    with time_budget(1.0, clock=clock):
+        clock.now += 1.5
+        with pytest.raises(UpstreamTimeoutError, match="budget"):
+            send(transport, sleep=no_sleep, clock=clock)
+    assert transport.requests == []
+
+
+def test_attempt_timeout_is_cut_to_the_time_left() -> None:
+    clock = FakeClock()
+    transport = Scripted(httpx.Response(200, json={}))
+    with time_budget(2.0, clock=clock):
+        send(transport, sleep=no_sleep, clock=clock)
+    assert transport.requests[0].extensions["timeout"]["read"] == pytest.approx(2.0)
+
+
+def test_attempt_keeps_its_own_timeout_when_shorter_than_the_budget() -> None:
+    clock = FakeClock()
+    transport = Scripted(httpx.Response(200, json={}))
+    with time_budget(60.0, clock=clock):
+        send(transport, sleep=no_sleep, clock=clock)
+    assert transport.requests[0].extensions["timeout"]["read"] == pytest.approx(5.0)
+
+
+def test_no_retry_when_the_backoff_would_pass_the_deadline() -> None:
+    clock = FakeClock()
+    sleep = SleepRecorder()
+    transport = Scripted(httpx.Response(502), httpx.Response(200, json={}))
+    with time_budget(0.4, clock=clock), pytest.raises(UpstreamError, match="HTTP 502"):
+        send(transport, sleep=sleep, clock=clock)
+    assert len(transport.requests) == 1
+    assert sleep.calls == []
+
+
+def test_without_a_budget_the_client_timeout_is_untouched() -> None:
+    transport = Scripted(httpx.Response(200, json={}))
+    send(transport, sleep=no_sleep)
+    assert transport.requests[0].extensions["timeout"]["read"] == pytest.approx(5.0)
+
+
+def test_budget_reaches_calls_in_worker_threads() -> None:
+    clock = FakeClock()
+    transport = Scripted(httpx.Response(200, json={}))
+    with time_budget(1.0, clock=clock), ThreadPoolExecutor(max_workers=1) as pool:
+        clock.now += 2
+        future = submit(pool, send, transport, sleep=no_sleep, clock=clock)
+        with pytest.raises(UpstreamTimeoutError):
+            future.result()
+    assert transport.requests == []
 
 
 # --- Fixture transports -------------------------------------------------------------------

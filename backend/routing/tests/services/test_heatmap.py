@@ -6,8 +6,9 @@ import pytest
 from routing.clients.base import LatLon
 from routing.clients.weather_api import Series
 from routing.domain.models import WeatherSample
-from routing.services.geometry import BBox
+from routing.services.geometry import BBox, buffer_bbox
 from routing.services.heatmap import HOURS, MAX_POINTS, build_grid, build_heatmap, validate_bbox
+from routing.services.trip_planner import CORRIDOR_BUFFER_MILES
 
 START = datetime(2026, 12, 4, 15, 0, tzinfo=UTC)
 CORRIDOR = BBox(-105.4847, 38.4861, -87.1345, 42.3804)  # Denver -> Chicago, buffered
@@ -56,6 +57,13 @@ def test_grid_cells_are_roughly_square_in_miles() -> None:
     assert lon_step_scaled == pytest.approx(lat_step, rel=0.35)
 
 
+def test_coast_to_coast_corridor_is_accepted_and_still_capped() -> None:
+    # Seattle -> Miami / Boston corners, buffered: wider than any single-region trip.
+    box = buffer_bbox(BBox(-122.3, 25.8, -71.1, 47.6), CORRIDOR_BUFFER_MILES)
+    validate_bbox(box)
+    assert 0 < len(build_grid(box)) <= MAX_POINTS
+
+
 def test_tiny_bbox_still_has_a_point() -> None:
     grid = build_grid(BBox(-100.02, 40.01, -100.01, 40.02))
     assert grid == [LatLon(40.0, -100.0)]
@@ -66,7 +74,7 @@ def test_tiny_bbox_still_has_a_point() -> None:
     [
         BBox(-100, 41, -99, 40),  # south > north
         BBox(-99, 40, -100, 41),  # west > east
-        BBox(-100, 40, -50, 41),  # too wide
+        BBox(-170, 40, -100, 41),  # too wide
         BBox(-100, 86, -99, 87),  # beyond the poles' cut-off
         BBox(-100, 40, float("nan"), 41),
     ],

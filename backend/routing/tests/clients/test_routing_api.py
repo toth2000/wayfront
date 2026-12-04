@@ -155,6 +155,29 @@ def test_coordinate_count_mismatch_is_an_invalid_response() -> None:
         parse_directions(body, "osrm")
 
 
+def zero_length_route() -> dict[str, object]:
+    # Both ends snapped to the same road node.
+    return {
+        "geometry": {"coordinates": [[-104.9, 39.7], [-104.9, 39.7]]},
+        "legs": [{"annotation": {"distance": [0.0], "duration": [0.0]}}],
+        "distance": 0.0,
+        "duration": 0.0,
+    }
+
+
+def test_zero_length_route_is_no_route() -> None:
+    body = {"code": "Ok", "routes": [zero_length_route()]}
+    with pytest.raises(NoRouteError, match="zero length"):
+        parse_directions(body, "osrm")
+
+
+def test_zero_length_alternative_is_dropped() -> None:
+    usable = load_fixture("osrm/denver_chicago_02.json")["body"]["routes"][0]
+    body = {"code": "Ok", "routes": [zero_length_route(), usable]}
+    (route,) = parse_directions(body, "osrm")
+    assert route.distance_m > 0
+
+
 @pytest.mark.parametrize("code", ["NoRoute", "NoSegment"])
 def test_no_route_codes_raise_no_route(code: str) -> None:
     transport = Scripted(httpx.Response(400, json={"code": code, "message": "Impossible route"}))

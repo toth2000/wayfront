@@ -35,7 +35,15 @@ from routing.domain.models import (
 )
 from routing.domain.ranking import fastest, recommend
 from routing.domain.scoring import score_checkpoint, score_route, segment_level
-from routing.services.geometry import BBox, Coord, bbox_of, buffer_bbox, display_line
+from routing.services.geometry import (
+    CONTINENTAL_US,
+    BBox,
+    Coord,
+    bbox_of,
+    buffer_bbox,
+    display_line,
+    in_bbox,
+)
 from routing.services.timezones import timezone_at
 
 logger = logging.getLogger(__name__)
@@ -52,9 +60,11 @@ PAST_GRACE = timedelta(minutes=5)
 MAX_AHEAD = timedelta(days=7)
 
 
-def departure_window_error(when: datetime, now: datetime, what: str = "Departure") -> str | None:
-    """Why ``when`` is outside now - 5 min .. now + 7 days, or None if it is inside."""
-    if when < now - PAST_GRACE:
+def departure_window_error(
+    when: datetime, now: datetime, what: str = "Departure", past_grace: timedelta = PAST_GRACE
+) -> str | None:
+    """Why ``when`` is outside now - ``past_grace`` .. now + 7 days, or None if it is inside."""
+    if when < now - past_grace:
         return f"{what} is in the past."
     if when > now + MAX_AHEAD:
         return f"{what} must be within 7 days from now."
@@ -313,13 +323,19 @@ class TripPlanner:
                 q: f.result() for q, f in zip(texts, futures, strict=True)
             }
 
-        def place(end: str | PickedPlace) -> Place:
+        def place(end: str | PickedPlace, field: str) -> Place:
             if isinstance(end, PickedPlace):
                 return Place(end.label, end.label, end.lat, end.lon)
             hit = found[end]
+            # The geocoder's US filter includes Alaska and Hawaii; picked places are held to
+            # the contiguous states, so typed text is too (Alaska routes through Canada).
+            if not in_bbox(hit.lat, hit.lon, CONTINENTAL_US):
+                raise TripInputError(
+                    f"{hit.display_name} is outside the contiguous United States.", field
+                )
             return Place(end, hit.display_name, hit.lat, hit.lon)
 
-        return place(req.origin), place(req.destination)
+        return place(req.origin, "origin"), place(req.destination, "destination")
 
 
 def _resolve_departure(req: TripRequest, zone: ZoneInfo, now: datetime) -> datetime:

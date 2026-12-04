@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 from django.test import Client
 
+from routing.api.serializers import HeatmapRequestSerializer
 from routing.clients.base import (
     InvalidResponseError,
     RateLimitedError,
@@ -166,9 +167,10 @@ def heatmap_body(**overrides: Any) -> dict[str, Any]:
     ("overrides", "field"),
     [
         ({"bbox": [-100, 41, -99, 40]}, "bbox"),
-        ({"bbox": [-100, 40, -40, 41]}, "bbox"),
+        ({"bbox": [-170, 40, -100, 41]}, "bbox"),
         ({"bbox": [-100, 40, -99]}, "bbox"),
         ({"start_hour_utc": iso(timedelta(days=-1))}, "start_hour_utc"),
+        ({"start_hour_utc": iso(timedelta(hours=-4))}, "start_hour_utc"),
         ({"start_hour_utc": iso(timedelta(days=8))}, "start_hour_utc"),
         ({"start_hour_utc": datetime(2026, 12, 4, 10).isoformat()}, "start_hour_utc"),
         ({"load_lbs": 0}, "load_lbs"),
@@ -178,6 +180,13 @@ def test_bad_heatmap_input_is_a_400(api: Client, overrides: dict[str, Any], fiel
     status, body = post(api, "/api/heatmap", heatmap_body(**overrides))
     assert status == 400
     assert field in body["details"]
+
+
+def test_heatmap_start_hours_ago_is_accepted_for_a_retry() -> None:
+    # A "depart now" plan whose heatmap is retried later still has a start in the past.
+    data = heatmap_body(start_hour_utc=iso(timedelta(hours=-2)))
+    serializer = HeatmapRequestSerializer(data=data, context={"now": RECORDED_AT})
+    assert serializer.is_valid(), serializer.errors
 
 
 @pytest.mark.parametrize(

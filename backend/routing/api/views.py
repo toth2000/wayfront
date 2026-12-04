@@ -15,12 +15,16 @@ from routing.api.serializers import (
     places_json,
     plan_json,
 )
-from routing.clients.base import track_calls
+from routing.clients.base import time_budget, track_calls
 from routing.services import providers
 from routing.services.heatmap import build_heatmap
 from routing.services.trip_planner import TripPlanner
 
 logger = logging.getLogger(__name__)
+
+# The API gateway gives up at ~30 s and Lambda at 29 s; the rest covers cold start and
+# building the response, so a slow upstream ends as a readable 504 rather than a gateway error.
+REQUEST_BUDGET_S = 24.0
 
 
 def server_timing(timings_ms: dict[str, float], counts: dict[str, int]) -> str:
@@ -44,7 +48,8 @@ class PlanView(APIView):
             routing_service=providers.route_finder().provider.name,
             now=providers.now,
         )
-        plan = planner.plan(serializer.to_request())
+        with time_budget(REQUEST_BUDGET_S):
+            plan = planner.plan(serializer.to_request())
         response = Response(plan_json(plan))
         response["Server-Timing"] = server_timing(plan.timings_ms, plan.external_calls)
         return response
@@ -74,7 +79,7 @@ class HeatmapView(APIView):
         data = serializer.validated_data
 
         started = time.perf_counter()
-        with track_calls() as stats:
+        with track_calls() as stats, time_budget(REQUEST_BUDGET_S):
             heatmap = build_heatmap(
                 providers.weather(), data["bbox"], data["start_hour_utc"], data["load_lbs"]
             )
