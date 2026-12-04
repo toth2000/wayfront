@@ -5,6 +5,8 @@ import pytest
 
 from routing.domain.models import Driver, RiskLevel, RouteOption, RouteRisk
 from routing.domain.ranking import (
+    AVG_RISK_TIE,
+    compare_routes,
     fastest,
     format_duration,
     ranking_key,
@@ -302,7 +304,7 @@ def test_slower_winner_with_some_miles_of_its_own() -> None:
 
 
 def test_tied_drivers_are_both_named() -> None:
-    a = option("A", moderate=40, avg=0.04, duration_min=600, drivers={M: {R: 40, SN: 40}})
+    a = option("A", moderate=40, avg=0.08, duration_min=600, drivers={M: {R: 40, SN: 40}})
     b = option("B", avg=0.0, duration_min=630)
     assert recommend([a, b]).reasons[0] == (
         "Route B avoids 40 Moderate miles of rain and snow on Route A; Route B is 30 min slower."
@@ -337,6 +339,120 @@ def test_faster_winner_keeps_the_plain_comparison() -> None:
     a = option("A", moderate=50, avg=0.05, duration_min=700, drivers={M: {R: 50}})
     b = option("B", avg=0.0, duration_min=600)
     assert "lower average risk" in recommend([a, b]).reasons[0]
+
+
+# --- Average-risk tolerance ---------------------------------------------------------------
+
+
+def _diluted(
+    route_id: str, *, total: float, low: float, moderate: float, avg: float, minutes: float
+) -> RouteOption:
+    risk = RouteRisk(
+        total_miles=total,
+        miles_per_level={L: low, M: moderate, H: 0.0, S: 0.0, NT: 0.0},
+        unknown_miles=0,
+        unknown_checkpoints=0,
+        avg_risk=avg,
+        blocked=False,
+    )
+    return RouteOption(route_id, f"Route {route_id}", minutes * 60, risk)
+
+
+def test_longer_route_cannot_win_by_diluting_its_average_with_low_miles() -> None:
+    # Same 150 Moderate miles; C's 100 extra Low miles lower its average from 0.162 to 0.146.
+    a = _diluted("A", total=929, low=779, moderate=150, avg=0.162, minutes=18 * 60 + 44)
+    c = _diluted("C", total=1029, low=879, moderate=150, avg=0.146, minutes=21 * 60 + 22)
+    rec = recommend([c, a])
+    assert rec.winner.route_id == "A"
+    assert rec.reasons == [
+        "Route A and Route C have the same weather risk; Route A is 2 h 38 min faster."
+    ]
+    assert "0.1" not in rec.reasons[0]
+
+
+def test_material_average_difference_still_decides() -> None:
+    a = option("A", moderate=150, avg=0.16, duration_min=600)
+    b = option("B", moderate=150, avg=0.50, duration_min=500)
+    assert recommend([b, a]).reasons == [
+        "Route A and Route B have the same No Travel, Severe and High miles; "
+        "Route A has lower average risk (0.16 vs 0.50); it is 1 h 40 min slower."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("other_avg", "winner_id"),
+    [
+        (0.2499, "B"),  # 0.0499 apart: a tie, the faster route wins
+        (0.25, "A"),  # exactly 0.05 apart: material
+        (0.2501, "A"),
+        (0.21, "A"),  # 0.21 - 0.16 is 0.04999... in floating point; still exactly 0.05
+    ],
+)
+def test_tolerance_edges(other_avg: float, winner_id: str) -> None:
+    low = 0.16 if other_avg == 0.21 else 0.20
+    a = option("A", avg=low, duration_min=700)
+    b = option("B", avg=other_avg, duration_min=600)
+    assert AVG_RISK_TIE == 0.05
+    assert winner(a, b) == winner_id
+    assert winner(b, a) == winner_id
+
+
+def test_tolerance_does_not_override_earlier_keys() -> None:
+    # Each pair: the first route is slower with a much higher average, yet wins on an
+    # earlier key.
+    pairs = [
+        (option("A", severe=10, avg=0.9, duration_min=900), option("B", nt=1, avg=0.0)),
+        (option("A", severe=10, avg=0.9, duration_min=900), option("B", severe=11, avg=0.0)),
+        (option("A", high=10, avg=0.9, duration_min=900), option("B", high=11, avg=0.0)),
+        (option("A", unknown=10, avg=0.9, duration_min=900), option("B", unknown=11, avg=0.0)),
+    ]
+    for a, b in pairs:
+        assert winner(a, b) == "A"
+        assert compare_routes(a, b) < 0 < compare_routes(b, a)
+
+
+def test_unknown_average_is_never_within_the_tolerance() -> None:
+    a = option("A", avg=None, duration_min=500)
+    b = option("B", avg=0.01, duration_min=900)
+    assert winner(a, b) == "B"
+
+
+def test_comparator_is_antisymmetric() -> None:
+    routes = [
+        option("A", avg=0.10, duration_min=600),
+        option("B", avg=0.13, duration_min=550),
+        option("C", avg=0.40, duration_min=500),
+        option("D", high=5, avg=0.0, duration_min=400),
+    ]
+    for a, b in itertools.permutations(routes, 2):
+        assert compare_routes(a, b) == -compare_routes(b, a) != 0
+
+
+def test_tolerance_ranking_does_not_depend_on_input_order() -> None:
+    routes = [
+        option("A", avg=0.10, duration_min=600),
+        option("B", avg=0.13, duration_min=550),
+        option("C", avg=0.40, duration_min=500),
+    ]
+    for perm in itertools.permutations(routes):
+        assert [r.route_id for r in recommend(list(perm)).ranked] == ["B", "A", "C"]
+
+
+def test_cycle_of_close_averages_is_settled_safety_first_in_any_order() -> None:
+    # A ~ B and B ~ C on average risk, but A is clearly safer than C; times run the other way.
+    a = option("A", avg=0.00, duration_min=600)
+    b = option("B", avg=0.04, duration_min=540)
+    c = option("C", avg=0.08, duration_min=480)
+    for perm in itertools.permutations([a, b, c]):
+        rec = recommend(list(perm))
+        assert [r.route_id for r in rec.ranked] == ["A", "B", "C"]
+        assert rec.reasons == [
+            "Route A and Route B have the same weather risk and Route B is 1 h faster; "
+            "Route A is preferred because it has the lowest average risk of the closely "
+            "matched routes.",
+            "Route A and Route C have the same No Travel, Severe and High miles; "
+            "Route A has lower average risk (0.00 vs 0.08); it is 2 h slower.",
+        ]
 
 
 # --- Fastest route ------------------------------------------------------------------------

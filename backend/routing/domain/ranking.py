@@ -1,22 +1,30 @@
 """Rank routes and explain the recommendation in plain sentences.
 
-Ranking key, lower is better:
-    (blocked, No Travel mi, Severe mi, High mi, Unknown mi, avg risk, duration, route id)
+Routes are compared in this order, lower is better:
+    blocked, No Travel mi, Severe mi, High mi, Unknown mi, avg risk, duration, route id
 
 ``blocked`` comes first so a blocked route always ranks below every route that is not blocked,
 even when it shows 0 No Travel miles (a No Travel checkpoint between two unknown segments).
 
-Miles are compared at 0.1 mi, average risk at 0.001 and duration at whole seconds, so
-interpolation noise cannot outweigh a real difference further down the key.
+Miles are compared at 0.1 mi and duration at whole seconds, so interpolation noise cannot
+outweigh a real difference further down the order. Average risk only decides when the two
+averages differ by at least ``AVG_RISK_TIE``.
 """
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from routing.domain.models import Driver, RiskLevel, RouteOption
+
+# A distance-weighted average falls whenever Low miles are added, so a longer detour with the
+# same risky stretches scores a slightly lower average than the direct road. Differences
+# smaller than this are treated as equal risk and travel time decides instead; otherwise a
+# route could win just by being longer.
+AVG_RISK_TIE = 0.05
 
 RankingKey = tuple[bool, float, float, float, float, float, int, str]
 
@@ -25,6 +33,7 @@ _BLOCKED, _HIGH, _AVG, _DURATION = 0, 3, 5, 6
 
 
 def ranking_key(option: RouteOption) -> RankingKey:
+    """Every ranking field, rounded; ``compare_routes`` adds the average-risk tolerance."""
     risk = option.risk
     avg = math.inf if risk.avg_risk is None else round(risk.avg_risk, 3)
     return (
@@ -37,6 +46,26 @@ def ranking_key(option: RouteOption) -> RankingKey:
         round(option.duration_s),
         option.route_id,
     )
+
+
+def avg_risk_differs(a: RouteOption, b: RouteOption) -> bool:
+    """True when the average risks differ by at least ``AVG_RISK_TIE`` (unknown is worst)."""
+    a_avg, b_avg = a.risk.avg_risk, b.risk.avg_risk
+    if a_avg is None or b_avg is None:
+        return (a_avg is None) != (b_avg is None)
+    # Rounded so that e.g. 0.21 - 0.16 counts as exactly 0.05, not 0.04999...
+    return round(abs(a_avg - b_avg), 9) >= AVG_RISK_TIE
+
+
+def compare_routes(a: RouteOption, b: RouteOption) -> int:
+    """Negative if ``a`` ranks better than ``b``, positive if worse, 0 only for the same id."""
+    ak, bk = ranking_key(a), ranking_key(b)
+    if ak[:_AVG] != bk[:_AVG]:
+        return -1 if ak[:_AVG] < bk[:_AVG] else 1
+    if avg_risk_differs(a, b):
+        return -1 if ak[_AVG] < bk[_AVG] else 1
+    rest_a, rest_b = ak[_DURATION:], bk[_DURATION:]
+    return (rest_a > rest_b) - (rest_a < rest_b)
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +81,15 @@ class Recommendation:
 def recommend(options: Sequence[RouteOption]) -> Recommendation:
     if not options:
         raise ValueError("need at least one route to recommend")
-    ranked = tuple(sorted(options, key=ranking_key))
+    # The average-risk tolerance is not transitive: 0.00 ~ 0.04 and 0.04 ~ 0.08, yet 0.00 is
+    # clearly safer than 0.08. With travel times running the other way the three routes form a
+    # cycle, and a comparison sort would then depend on input order. Ranking by how many
+    # routes each one beats is the plain sort order whenever no cycle exists; inside a cycle
+    # the strict key (lowest average risk first) settles it, safety-first.
+    beats = functools.cmp_to_key(compare_routes)
+    wins = [sum(beats(o) < beats(other) for other in options) for o in options]
+    order = sorted(range(len(options)), key=lambda i: (-wins[i], ranking_key(options[i])))
+    ranked = tuple(options[i] for i in order)
     return Recommendation(ranked=ranked, reasons=_reasons(ranked))
 
 
@@ -103,17 +140,27 @@ def _compare(best: RouteOption, other: RouteOption) -> str:
             b, o = _fmt_pair(bk[index], ok[index])
             return f"{best.name} has {b} {label} vs {o} on {other.name}; {time}."
 
-    if bk[_AVG] != ok[_AVG] and slower:
+    avg_differs = avg_risk_differs(best, other)
+    if avg_differs and slower:
         for level in (RiskLevel.HIGH, RiskLevel.MODERATE):
             if round(other.risk.miles(level), 1) > round(best.risk.miles(level), 1):
                 return _tradeoff(best, other, level)
 
-    if bk[_AVG] != ok[_AVG]:
+    if avg_differs:
         b_avg, o_avg = best.risk.avg_risk, other.risk.avg_risk
         o_text = "unknown" if o_avg is None else f"{o_avg:.2f}"
         return (
             f"{best.name} and {other.name} have the same No Travel, Severe and High miles; "
             f"{best.name} has lower average risk ({b_avg:.2f} vs {o_text}); {time}."
+        )
+
+    if slower:
+        # Only reachable through a cycle of near-equal averages (see ``recommend``).
+        extra = format_duration(best.duration_s - other.duration_s)
+        return (
+            f"{best.name} and {other.name} have the same weather risk and {other.name} is "
+            f"{extra} faster; {best.name} is preferred because it has the lowest average risk "
+            "of the closely matched routes."
         )
 
     if bk[_DURATION] != ok[_DURATION]:
