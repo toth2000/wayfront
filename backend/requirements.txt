@@ -3,3 +3,4 @@ djangorestframework==3.18.3
 httpx==0.29.0
 cachetools==8.0.5
 django-cors-headers==4.9.0
+tzfpy==2.1.2

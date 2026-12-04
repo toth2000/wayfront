@@ -29,10 +29,81 @@ def simplify(coords: Sequence[Coord], tolerance_m: float = 50.0, decimals: int =
     A 1,000 mi OSRM route has tens of thousands of vertices; the map needs a few thousand.
     Endpoints are always kept. Iterative, so long routes cannot hit the recursion limit.
     """
-    n = len(coords)
-    if n <= 2:
+    if len(coords) <= 2:
         return [(round(lon, decimals), round(lat, decimals)) for lon, lat in coords]
 
+    line = _RoundedLine(decimals)
+    for point, kept in zip(coords, _keep_mask(coords, tolerance_m), strict=True):
+        if kept:
+            line.add(point)
+    return line.finish()
+
+
+def display_line(
+    coords: Sequence[Coord],
+    distances_m: Sequence[float],
+    stops_m: Sequence[float],
+    stop_coords: Sequence[Coord],
+    tolerance_m: float = 50.0,
+    decimals: int = 5,
+) -> tuple[list[Coord], list[int]]:
+    """Simplify a route and insert each stop (checkpoint) as a vertex of the result.
+
+    ``stops_m`` are distances along the route, ascending. Returns the line and the vertex
+    index of each stop, so the stretch between two stops is an exact slice of the line and
+    can be colored by its risk without guessing where a checkpoint falls after simplifying.
+    """
+    if len(stops_m) != len(stop_coords):
+        raise ValueError("stops_m and stop_coords must have the same length")
+    if len(distances_m) != len(coords) - 1:
+        raise ValueError("distances_m needs one entry per polyline segment")
+
+    keep = _keep_mask(coords, tolerance_m) if len(coords) > 2 else [True] * len(coords)
+    line = _RoundedLine(decimals)
+    stop_indices: list[int] = []
+    j = 0
+    along = 0.0
+    for k, (point, kept) in enumerate(zip(coords, keep, strict=True)):
+        if k > 0:
+            along += distances_m[k - 1]
+        if not kept:
+            continue
+        # A stop at exactly this distance goes first; rounding then merges it with the vertex.
+        while j < len(stops_m) and stops_m[j] <= along:
+            stop_indices.append(line.add(stop_coords[j]))
+            j += 1
+        line.add(point)
+    while j < len(stops_m):  # float noise past the last vertex
+        stop_indices.append(line.add(stop_coords[j]))
+        j += 1
+
+    points = line.finish()
+    if stop_indices and len(points) == 2 and points[0] == points[1]:
+        stop_indices[-1] = 1  # degenerate route: keep the destination at the end
+    return points, stop_indices
+
+
+class _RoundedLine:
+    """Rounded coordinates with consecutive duplicates merged."""
+
+    def __init__(self, decimals: int) -> None:
+        self.decimals = decimals
+        self.points: list[Coord] = []
+
+    def add(self, point: Coord) -> int:
+        rounded = (round(point[0], self.decimals), round(point[1], self.decimals))
+        if not self.points or self.points[-1] != rounded:
+            self.points.append(rounded)
+        return len(self.points) - 1
+
+    def finish(self) -> list[Coord]:
+        if len(self.points) == 1:  # a route shorter than the rounding step
+            self.points.append(self.points[0])
+        return self.points
+
+
+def _keep_mask(coords: Sequence[Coord], tolerance_m: float) -> list[bool]:
+    n = len(coords)
     lat0 = math.radians(sum(lat for _, lat in coords) / n)
     kx = math.cos(lat0) * _M_PER_DEG
     xy = [(lon * kx, lat * _M_PER_DEG) for lon, lat in coords]
@@ -59,16 +130,7 @@ def simplify(coords: Sequence[Coord], tolerance_m: float = 50.0, decimals: int =
         if worst != -1:
             keep[worst] = True
             stack += [(first, worst), (worst, last)]
-
-    out: list[Coord] = []
-    for (lon, lat), kept in zip(coords, keep, strict=True):
-        if kept:
-            point = (round(lon, decimals), round(lat, decimals))
-            if not out or out[-1] != point:
-                out.append(point)
-    if len(out) == 1:  # a route shorter than the rounding step
-        out.append(out[0])
-    return out
+    return keep
 
 
 def bbox_of(lines: Iterable[Sequence[Coord]]) -> BBox:
@@ -95,3 +157,13 @@ def buffer_bbox(box: BBox, miles: float) -> BBox:
         round(min(box.east + d_lon, 180.0), 4),
         round(min(box.north + d_lat, MAX_LAT), 4),
     )
+
+
+# The 48 contiguous states, slightly padded. The routing and weather sources cover them, and
+# the app's units and load limits are US rules. Canada and Mexico overlap it at the edges, so
+# a point inside is not proof of being in the US: place search also filters by country.
+CONTINENTAL_US = BBox(west=-125.0, south=24.3, east=-66.8, north=49.5)
+
+
+def in_bbox(lat: float, lon: float, box: BBox) -> bool:
+    return box.south <= lat <= box.north and box.west <= lon <= box.east

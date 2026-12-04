@@ -1,5 +1,6 @@
 """The whole plan pipeline on recorded responses: geocode, routes, weather, risk, ranking."""
 
+import itertools
 from datetime import datetime
 from typing import Any
 
@@ -182,3 +183,87 @@ def test_plan_reports_exact_external_call_counts(api: Client) -> None:
 def test_fastest_route_is_reported(plan: dict[str, Any]) -> None:
     by_time = min(plan["routes"], key=lambda r: (r["duration_s"], r["id"]))
     assert plan["fastest_route_id"] == by_time["id"] == "A"
+
+
+def test_risk_segments_color_the_route_between_its_checkpoints(plan: dict[str, Any]) -> None:
+    for route in plan["routes"]:
+        coords = route["geometry"]["coordinates"]
+        cps = route["checkpoints"]
+        segments = route["risk_segments"]
+        assert len(segments) == len(cps) - 1
+        assert segments[0]["start_index"] == 0
+        assert segments[-1]["end_index"] == len(coords) - 1
+        for seg, a, b in zip(segments, cps, cps[1:], strict=False):
+            assert seg["start_index"] < seg["end_index"]
+            assert seg["level"] == LEVELS[max(a["score"], b["score"])]
+            assert coords[seg["start_index"]] == pytest.approx([a["lon"], a["lat"]], abs=1e-5)
+            assert coords[seg["end_index"]] == pytest.approx([b["lon"], b["lat"]], abs=1e-5)
+        for seg, nxt in itertools.pairwise(segments):
+            assert seg["end_index"] == nxt["start_index"]
+
+
+def test_local_departure_at_the_origin_matches_the_utc_request(api: Client) -> None:
+    # The recorded departure, 21:00 UTC, is 14:00 MST in Denver.
+    body = plan_body(departure_local="2026-12-03T14:00")
+    del body["departure_iso"]
+    response = api.post("/api/plan", body, content_type="application/json")
+    assert response.status_code == 200, response.content
+    local = response.json()
+    assert local["origin_timezone"] == "America/Denver"
+    assert local["departure_iso"] == "2026-12-03T14:00:00-07:00"
+
+    utc = api.post("/api/plan", plan_body(), content_type="application/json").json()
+    assert local["recommended_route_id"] == utc["recommended_route_id"]
+    assert [r["eta_arrival"] for r in local["routes"]] == [r["eta_arrival"] for r in utc["routes"]]
+
+
+def test_local_departure_in_the_past_at_the_origin_is_a_400(api: Client) -> None:
+    # 12:00 MST is 19:00 UTC, before the pinned clock (19:21 UTC); read as UTC it would pass.
+    body = plan_body(departure_local="2026-12-03T12:00")
+    del body["departure_iso"]
+    response = api.post("/api/plan", body, content_type="application/json")
+    assert response.status_code == 400
+    data = response.json()
+    assert "in the past" in data["error"] and "MST" in data["error"]
+    assert "departure_local" in data["details"]
+
+
+def test_dense_10_mile_checkpoints_plan_offline(api: Client) -> None:
+    response = api.post("/api/plan", plan_body(interval_miles=10), content_type="application/json")
+    assert response.status_code == 200, response.content
+    routes = response.json()["routes"]
+    assert sum(len(r["checkpoints"]) for r in routes) == 323
+    for route in routes:
+        assert len(route["risk_segments"]) == len(route["checkpoints"]) - 1
+        assert route["unknown_checkpoints"] == 0
+    timing = server_timing(response["Server-Timing"])
+    assert timing["calls_open_meteo"] == "desc=1"
+
+
+def picked(end: str) -> dict[str, Any]:
+    """A suggestion as the frontend sends it, at the recorded trip's geocoded point."""
+    place = TRIP[end]
+    return {"label": place["query"], "lat": place["lat"], "lon": place["lon"]}
+
+
+def test_picked_places_skip_geocoding(api: Client) -> None:
+    body = plan_body(origin=picked("origin"), destination=picked("destination"))
+    response = api.post("/api/plan", body, content_type="application/json")
+    assert response.status_code == 200, response.content
+    data = response.json()
+    assert data["origin"]["name"] == "Denver, CO"
+    assert data["origin_timezone"] == "America/Denver"
+    timing = server_timing(response["Server-Timing"])
+    assert timing["calls_nominatim"] == "desc=0"
+
+    text = api.post("/api/plan", plan_body(), content_type="application/json").json()
+    assert data["recommended_route_id"] == text["recommended_route_id"]
+    assert [r["distance_mi"] for r in data["routes"]] == [r["distance_mi"] for r in text["routes"]]
+
+
+def test_picked_and_typed_places_mix(api: Client) -> None:
+    response = api.post(
+        "/api/plan", plan_body(origin=picked("origin")), content_type="application/json"
+    )
+    assert response.status_code == 200, response.content
+    assert server_timing(response["Server-Timing"])["calls_nominatim"] == "desc=1"

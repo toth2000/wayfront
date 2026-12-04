@@ -18,8 +18,10 @@ from django.conf import settings
 
 from routing.clients.fixtures import FIXTURES_DIR, FixtureTransport
 from routing.clients.geocoding_api import Geocoder, NominatimClient
+from routing.clients.places_api import PhotonClient
 from routing.clients.routing_api import MapboxProvider, OSRMProvider, RouteFinder, RoutingProvider
 from routing.clients.weather_api import OpenMeteoClient
+from routing.services.geometry import CONTINENTAL_US
 
 FIXTURE_TRIP_FILE = FIXTURES_DIR / "trips" / "denver_chicago.json"
 
@@ -48,6 +50,16 @@ def geocoder() -> Geocoder:
         user_agent=settings.HAULCAST_USER_AGENT,
         country_codes=settings.HAULCAST_GEOCODE_COUNTRIES or None,
         transport=_transport(),
+        **_offline_kwargs(),
+    )
+
+
+@cache
+def places() -> PhotonClient:
+    return PhotonClient(
+        user_agent=settings.HAULCAST_USER_AGENT,
+        transport=_transport(),
+        search_box=CONTINENTAL_US,
         **_offline_kwargs(),
     )
 
@@ -87,5 +99,5 @@ def duration_factor() -> float:
 
 def reset() -> None:
     """Drop the cached clients so the next call rebuilds them from current settings."""
-    for factory in (_fixture_transport, geocoder, route_finder, weather, _fixture_now):
+    for factory in (_fixture_transport, geocoder, places, route_finder, weather, _fixture_now):
         factory.cache_clear()

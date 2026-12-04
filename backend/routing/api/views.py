@@ -9,8 +9,10 @@ from rest_framework.views import APIView
 
 from routing.api.serializers import (
     HeatmapRequestSerializer,
+    PlacesQuerySerializer,
     PlanRequestSerializer,
     heatmap_json,
+    places_json,
     plan_json,
 )
 from routing.clients.base import track_calls
@@ -40,10 +42,28 @@ class PlanView(APIView):
             providers.weather(),
             duration_factor=providers.duration_factor(),
             routing_service=providers.route_finder().provider.name,
+            now=providers.now,
         )
         plan = planner.plan(serializer.to_request())
         response = Response(plan_json(plan))
         response["Server-Timing"] = server_timing(plan.timings_ms, plan.external_calls)
+        return response
+
+
+class PlacesView(APIView):
+    def get(self, request: Request) -> Response:
+        serializer = PlacesQuerySerializer(data=request.query_params)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+
+        started = time.perf_counter()
+        with track_calls() as stats:
+            places = providers.places().suggest(data["q"], data["limit"])
+        total_ms = (time.perf_counter() - started) * 1000
+        counts = stats.as_dict(("photon",))
+        del counts["weather_cache_hits"], counts["weather_cache_misses"]
+        response = Response(places_json(places))
+        response["Server-Timing"] = server_timing({"total": total_ms}, counts)
         return response
 
 

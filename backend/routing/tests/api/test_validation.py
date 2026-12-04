@@ -52,13 +52,36 @@ def test_bad_plan_input_is_a_400_with_details(
 def test_missing_fields_are_listed(api: Client) -> None:
     status, body = post(api, "/api/plan", {})
     assert status == 400
-    assert set(body["details"]) == {
-        "origin",
-        "destination",
-        "departure_iso",
-        "load_lbs",
-        "interval_miles",
-    }
+    assert set(body["details"]) == {"origin", "destination", "load_lbs", "interval_miles"}
+
+
+@pytest.mark.parametrize(
+    "departure",
+    [
+        {},
+        {"departure_iso": TRIP["departure_iso"], "departure_local": "2026-12-03T14:00"},
+    ],
+)
+def test_exactly_one_departure_field_is_required(api: Client, departure: dict[str, str]) -> None:
+    body = plan_body(**departure)
+    if "departure_iso" not in departure:
+        del body["departure_iso"]
+    status, data = post(api, "/api/plan", body)
+    assert status == 400
+    assert "departure_local" in data["details"]
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [("2026-12-03T14:00-07:00", "without a UTC offset"), ("2pm tomorrow", "local date-time")],
+)
+def test_bad_local_departure_is_a_400(api: Client, value: str, text: str) -> None:
+    body = plan_body(departure_local=value)
+    del body["departure_iso"]
+    status, data = post(api, "/api/plan", body)
+    assert status == 400
+    assert text in data["error"]
+    assert "departure_local" in data["details"]
 
 
 def test_a_few_minutes_late_is_tolerated_as_clock_skew(api: Client) -> None:
@@ -155,3 +178,30 @@ def test_bad_heatmap_input_is_a_400(api: Client, overrides: dict[str, Any], fiel
     status, body = post(api, "/api/heatmap", heatmap_body(**overrides))
     assert status == 400
     assert field in body["details"]
+
+
+@pytest.mark.parametrize(
+    ("place", "text"),
+    [
+        ({"label": "Anchorage, AK", "lat": 61.22, "lon": -149.9}, "outside the contiguous"),
+        ({"label": "Null Island", "lat": 0, "lon": 0}, "outside the contiguous"),
+        ({"label": "Denver, CO", "lat": "NaN", "lon": -104.98}, "outside the contiguous"),
+        ({"label": "Denver, CO", "lat": 39.7}, "numeric lat and lon"),
+        ({"label": "Denver, CO", "lat": "north", "lon": -104.98}, "numeric lat and lon"),
+        ({"label": "", "lat": 39.7, "lon": -104.98}, "blank"),
+        (["Denver, CO"], "place name"),
+        (42, "place name"),
+    ],
+)
+def test_bad_picked_place_is_a_400(api: Client, place: object, text: str) -> None:
+    status, body = post(api, "/api/plan", plan_body(origin=place))
+    assert status == 400
+    assert text in body["error"]
+    assert "origin" in body["details"]
+
+
+def test_same_picked_and_typed_place_is_a_400(api: Client) -> None:
+    denver = {"label": "Denver, CO", "lat": 39.74, "lon": -104.98}
+    status, body = post(api, "/api/plan", plan_body(origin=denver, destination="denver, co"))
+    assert status == 400
+    assert "different from the origin" in body["error"]

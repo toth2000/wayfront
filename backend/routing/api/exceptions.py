@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 _SERVICE_NAMES = {
     "nominatim": "geocoding",
+    "photon": "place search",
     "osrm": "routing",
     "mapbox": "routing",
     "open-meteo": "weather",

@@ -13,17 +13,30 @@ import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from routing.clients.base import LatLon, submit, track_calls
 from routing.clients.geocoding_api import Geocoder, GeocodeResult
 from routing.clients.routing_api import Route
-from routing.domain.checkpoints import DEFAULT_TRUCK_DURATION_FACTOR, build_checkpoints
-from routing.domain.models import RouteOption, RouteRisk, ScoredCheckpoint, WeatherSample
+from routing.domain.checkpoints import (
+    DEFAULT_TRUCK_DURATION_FACTOR,
+    METERS_PER_MILE,
+    build_checkpoints,
+)
+from routing.domain.local_time import NonexistentLocalTimeError, localize
+from routing.domain.models import (
+    RiskLevel,
+    RouteOption,
+    RouteRisk,
+    ScoredCheckpoint,
+    WeatherSample,
+)
 from routing.domain.ranking import fastest, recommend
-from routing.domain.scoring import score_checkpoint, score_route
-from routing.services.geometry import BBox, Coord, bbox_of, buffer_bbox, simplify
+from routing.domain.scoring import score_checkpoint, score_route, segment_level
+from routing.services.geometry import BBox, Coord, bbox_of, buffer_bbox, display_line
+from routing.services.timezones import timezone_at
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +47,18 @@ LEGAL_GROSS_LIMIT_LBS = 80_000
 # Synthetic alternatives are optional extras; stop asking for them after this long so the
 # whole request stays well inside the 29 s API gateway limit.
 ROUTING_BUDGET_S = 12.0
+# A departure a few minutes "in the past" is usually clock skew or time spent filling the form.
+PAST_GRACE = timedelta(minutes=5)
+MAX_AHEAD = timedelta(days=7)
+
+
+def departure_window_error(when: datetime, now: datetime, what: str = "Departure") -> str | None:
+    """Why ``when`` is outside now - 5 min .. now + 7 days, or None if it is inside."""
+    if when < now - PAST_GRACE:
+        return f"{what} is in the past."
+    if when > now + MAX_AHEAD:
+        return f"{what} must be within 7 days from now."
+    return None
 
 
 class RouteSource(Protocol):
@@ -57,12 +82,32 @@ class TripInputError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class PickedPlace:
+    """A place chosen from the suggestions: already has coordinates, so it is not geocoded."""
+
+    label: str
+    lat: float
+    lon: float
+
+
+@dataclass(frozen=True, slots=True)
 class TripRequest:
-    origin: str
-    destination: str
-    departure: datetime  # timezone-aware
+    """Exactly one of ``departure`` (aware) and ``departure_local`` (naive, at the origin)."""
+
+    origin: str | PickedPlace
+    destination: str | PickedPlace
+    departure: datetime | None
     load_lbs: float
     interval_miles: int
+    departure_local: datetime | None = None
+
+    def __post_init__(self) -> None:
+        if (self.departure is None) == (self.departure_local is None):
+            raise ValueError("give exactly one of departure and departure_local")
+        if self.departure is not None and self.departure.utcoffset() is None:
+            raise ValueError("departure must be timezone-aware")
+        if self.departure_local is not None and self.departure_local.tzinfo is not None:
+            raise ValueError("departure_local must be naive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,11 +119,21 @@ class Place:
 
 
 @dataclass(frozen=True, slots=True)
+class RiskSegment:
+    """The stretch between two consecutive checkpoints, as a slice of the display line."""
+
+    start_index: int
+    end_index: int
+    level: RiskLevel | None  # None: no forecast at one end
+
+
+@dataclass(frozen=True, slots=True)
 class PlannedRoute:
     id: str
     name: str
     route: Route
     display_coords: list[Coord]
+    risk_segments: list[RiskSegment]
     checkpoints: list[ScoredCheckpoint]
     risk: RouteRisk
     duration_s: float  # truck time: car duration x truck factor
@@ -88,6 +143,8 @@ class PlannedRoute:
 @dataclass(slots=True)
 class TripPlan:
     request: TripRequest
+    departure: datetime  # in the origin's time zone
+    origin_timezone: str
     origin: Place
     destination: Place
     routes: list[PlannedRoute]
@@ -136,6 +193,8 @@ class TripPlanner:
         routing_budget_s: float = ROUTING_BUDGET_S,
         routing_service: str = "osrm",
         monotonic: Callable[[], float] = time.monotonic,
+        timezone_of: Callable[[float, float], ZoneInfo | None] = timezone_at,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._geocoder = geocoder
         self._routes = routes
@@ -143,6 +202,8 @@ class TripPlanner:
         self._factor = duration_factor
         self._routing_budget_s = routing_budget_s
         self._monotonic = monotonic
+        self._timezone_of = timezone_of
+        self._now = now
         # Always listed in the call counts, even at zero, so every response has the same keys.
         self._services = ("nominatim", routing_service, "open-meteo")
 
@@ -166,6 +227,8 @@ class TripPlanner:
         timer = _Timer()
 
         origin, destination = self._geocode(req)
+        zone = self._timezone_of(origin.lat, origin.lon)
+        departure = _resolve_departure(req, zone or ZoneInfo("UTC"), self._now())
         timer.lap("geocode")
 
         a, b = LatLon(origin.lat, origin.lon), LatLon(destination.lat, destination.lon)
@@ -178,7 +241,7 @@ class TripPlanner:
         timer.lap("routes")
 
         per_route = [
-            build_checkpoints(r.geometry, req.interval_miles, req.departure, self._factor)
+            build_checkpoints(r.geometry, req.interval_miles, departure, self._factor)
             for r in routes
         ]
         timer.lap("checkpoints")
@@ -200,12 +263,14 @@ class TripPlanner:
             name = f"Route {route_id}"
             duration_s = route.duration_s * self._factor
             options.append(RouteOption(route_id, name, duration_s, risk))
+            coords, segments = _display(route, scored)
             planned.append(
                 PlannedRoute(
                     id=route_id,
                     name=name,
                     route=route,
-                    display_coords=simplify(route.geometry.coordinates),
+                    display_coords=coords,
+                    risk_segments=segments,
                     checkpoints=scored,
                     risk=risk,
                     duration_s=duration_s,
@@ -219,30 +284,75 @@ class TripPlanner:
         timer.lap("score")
         timer.finish()
 
+        warnings = _warnings(req, planned)
+        if zone is None:
+            warnings.insert(0, "The origin's time zone is unknown; times are in UTC.")
         return TripPlan(
             request=req,
+            departure=departure,
+            origin_timezone=(zone or ZoneInfo("UTC")).key,
             origin=origin,
             destination=destination,
             routes=planned,
             recommended_route_id=recommendation.winner.route_id,
             fastest_route_id=fastest(options).route_id,
             reasons=recommendation.reasons,
-            warnings=_warnings(req, planned),
+            warnings=warnings,
             corridor_bbox=corridor,
             timings_ms=timer.timings_ms,
         )
 
     def _geocode(self, req: TripRequest) -> tuple[Place, Place]:
-        # The geocoder's rate limiter still spaces the two requests 1 s apart; running them in
+        ends = (req.origin, req.destination)
+        texts = [q for q in ends if isinstance(q, str)]
+        # The geocoder's rate limiter still spaces two requests 1 s apart; running them in
         # parallel only overlaps their network latency.
         with ThreadPoolExecutor(max_workers=2) as pool:
-            queries = (req.origin, req.destination)
-            futures = [submit(pool, self._geocoder.geocode, q) for q in queries]
-            results: list[GeocodeResult] = [f.result() for f in futures]
-        return (
-            Place(req.origin, results[0].display_name, results[0].lat, results[0].lon),
-            Place(req.destination, results[1].display_name, results[1].lat, results[1].lon),
-        )
+            futures = [submit(pool, self._geocoder.geocode, q) for q in texts]
+            found: dict[str, GeocodeResult] = {
+                q: f.result() for q, f in zip(texts, futures, strict=True)
+            }
+
+        def place(end: str | PickedPlace) -> Place:
+            if isinstance(end, PickedPlace):
+                return Place(end.label, end.label, end.lat, end.lon)
+            hit = found[end]
+            return Place(end, hit.display_name, hit.lat, hit.lon)
+
+        return place(req.origin), place(req.destination)
+
+
+def _resolve_departure(req: TripRequest, zone: ZoneInfo, now: datetime) -> datetime:
+    """The departure as an aware time in the origin's zone, inside the allowed window."""
+    if req.departure is not None:
+        return req.departure.astimezone(zone)
+    assert req.departure_local is not None
+    try:
+        departure = localize(req.departure_local, zone)
+    except NonexistentLocalTimeError as exc:
+        raise TripInputError(str(exc), "departure_local") from exc
+    # Checked here, not in the serializer: the wall time means nothing until the origin's
+    # zone is known.
+    error = departure_window_error(departure, now)
+    if error:
+        stamp = f"{departure:%Y-%m-%d %H:%M} {departure.tzname()}"
+        raise TripInputError(f"{error} Read as {stamp} at the origin.", "departure_local")
+    return departure
+
+
+def _display(route: Route, scored: list[ScoredCheckpoint]) -> tuple[list[Coord], list[RiskSegment]]:
+    geometry = route.geometry
+    coords, at = display_line(
+        geometry.coordinates,
+        geometry.distances_m,
+        [c.checkpoint.mile * METERS_PER_MILE for c in scored],
+        [(c.checkpoint.lon, c.checkpoint.lat) for c in scored],
+    )
+    segments = [
+        RiskSegment(at[i], at[i + 1], segment_level(scored[i], scored[i + 1]))
+        for i in range(len(scored) - 1)
+    ]
+    return coords, segments
 
 
 def _warnings(req: TripRequest, routes: list[PlannedRoute]) -> list[str]:

@@ -43,6 +43,13 @@ def score_checkpoint(
     return ScoredCheckpoint(checkpoint, weather, assessment)
 
 
+def segment_level(a: ScoredCheckpoint, b: ScoredCheckpoint) -> RiskLevel | None:
+    """The stretch between two checkpoints: the worse endpoint, or None if either is unknown."""
+    if a.assessment is None or b.assessment is None:
+        return None
+    return max(a.assessment.level, b.assessment.level)
+
+
 def score_route(checkpoints: Sequence[ScoredCheckpoint]) -> RouteRisk:
     if len(checkpoints) < 2:
         raise ValueError("a route needs at least 2 checkpoints (origin and destination)")
@@ -56,14 +63,17 @@ def score_route(checkpoints: Sequence[ScoredCheckpoint]) -> RouteRisk:
         miles = b.checkpoint.mile - a.checkpoint.mile
         if miles < 0:
             raise ValueError("checkpoint miles must not decrease along the route")
-        if a.assessment is None or b.assessment is None:
+        level = segment_level(a, b)
+        if level is None:
             unknown_miles += miles
             continue
-        level = max(a.assessment.level, b.assessment.level)
         miles_per_level[level] += miles
         weighted_sum += level * miles
         drivers = {
-            d for end in (a.assessment, b.assessment) if end.level == level for d in end.drivers
+            d
+            for end in (a.assessment, b.assessment)
+            if end is not None and end.level == level
+            for d in end.drivers
         }
         per_driver = driver_miles.setdefault(level, {})
         for d in drivers:

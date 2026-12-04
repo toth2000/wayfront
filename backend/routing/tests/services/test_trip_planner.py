@@ -1,5 +1,7 @@
+import itertools
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -7,8 +9,8 @@ from routing.clients.base import GeocodingNotFoundError, LatLon, WeatherServiceB
 from routing.clients.geocoding_api import GeocodeResult
 from routing.clients.routing_api import Route
 from routing.domain.checkpoints import METERS_PER_MILE
-from routing.domain.models import RouteGeometry, WeatherSample
-from routing.services.trip_planner import TripInputError, TripPlanner, TripRequest
+from routing.domain.models import RiskLevel, RouteGeometry, WeatherSample
+from routing.services.trip_planner import PickedPlace, TripInputError, TripPlanner, TripRequest
 
 DEPARTURE = datetime(2026, 12, 4, 15, 0, tzinfo=UTC)
 PLACES = {
@@ -205,3 +207,147 @@ def test_corridor_covers_every_route_with_a_buffer() -> None:
     box = plan.corridor_bbox
     assert box.south < 39.8 - 0.3 and box.north > 40.2 + 0.3
     assert box.west < -100.0 and box.east > -98.0
+
+
+# --- Risk segments on the display line ------------------------------------------------------
+
+
+def stormy_after_mile_40(lat: float, lon: float, eta: datetime) -> WeatherSample:
+    wind = 50.0 if lon > -100.0 + 2.0 * 0.4 else 5.0
+    return WeatherSample(eta, wind, None, 0.0, 0.0)
+
+
+def test_risk_segments_follow_the_checkpoints() -> None:
+    plan = planner([FAST], stormy_after_mile_40).plan(request())
+    route = plan.routes[0]
+    cps = route.checkpoints
+    segments = route.risk_segments
+    assert len(segments) == len(cps) - 1
+    assert segments[0].start_index == 0
+    assert segments[-1].end_index == len(route.display_coords) - 1
+    for seg, nxt in itertools.pairwise(segments):
+        assert seg.end_index == nxt.start_index
+    for seg, a, b in zip(segments, cps, cps[1:], strict=False):
+        assert seg.level == max(a.level, b.level)  # type: ignore[type-var]
+        lon, lat = route.display_coords[seg.start_index]
+        assert (lon, lat) == (round(a.checkpoint.lon, 5), round(a.checkpoint.lat, 5))
+    assert [s.level for s in segments] == [
+        RiskLevel.LOW,
+        RiskLevel.NO_TRAVEL,
+        RiskLevel.NO_TRAVEL,
+        RiskLevel.NO_TRAVEL,
+    ]
+
+
+def test_risk_segment_touching_an_unknown_checkpoint_has_no_level() -> None:
+    def no_forecast_at_the_end(lat: float, lon: float, eta: datetime) -> WeatherSample | None:
+        return None if lon > -98.1 else calm(lat, lon, eta)
+
+    route = planner([FAST], no_forecast_at_the_end).plan(request()).routes[0]
+    assert route.risk_segments[-1].level is None
+    assert all(s.level is RiskLevel.LOW for s in route.risk_segments[:-1])
+
+
+# --- Departure in the origin's local time ---------------------------------------------------
+
+NOW = datetime(2026, 12, 4, 15, 0, tzinfo=UTC)
+
+
+def local_planner(zone: str | None, now: datetime = NOW) -> TripPlanner:
+    return planner(
+        [FAST],
+        timezone_of=lambda _lat, _lon: None if zone is None else ZoneInfo(zone),
+        now=lambda: now,
+    )
+
+
+def local_request(wall: str) -> TripRequest:
+    return request(departure=None, departure_local=datetime.fromisoformat(wall))
+
+
+def test_local_departure_is_read_in_the_origin_zone() -> None:
+    plan = local_planner("America/Denver").plan(local_request("2026-12-04T14:00"))
+    assert plan.origin_timezone == "America/Denver"
+    assert plan.departure.isoformat() == "2026-12-04T14:00:00-07:00"
+    assert plan.routes[0].checkpoints[0].checkpoint.eta == datetime(2026, 12, 4, 21, tzinfo=UTC)
+
+
+def test_window_is_checked_after_localizing() -> None:
+    # 14:30 is still ahead in New York (19:30 UTC) but already past in Tokyo (05:30 UTC).
+    wall = "2026-12-04T14:30"
+    local_planner("America/New_York").plan(local_request(wall))
+    with pytest.raises(TripInputError, match=r"in the past\. Read as 2026-12-04 14:30 JST") as err:
+        local_planner("Asia/Tokyo").plan(local_request(wall))
+    assert err.value.field == "departure_local"
+
+
+def test_local_departure_more_than_7_days_ahead_is_refused() -> None:
+    with pytest.raises(TripInputError, match="within 7 days"):
+        local_planner("America/Denver").plan(local_request("2026-12-11T09:00"))
+
+
+def test_local_departure_in_a_dst_gap_is_refused() -> None:
+    spring = datetime(2027, 3, 13, 12, tzinfo=UTC)
+    with pytest.raises(TripInputError, match="does not exist in America/Denver") as err:
+        local_planner("America/Denver", spring).plan(local_request("2027-03-14T02:30"))
+    assert err.value.field == "departure_local"
+
+
+def test_repeated_local_departure_uses_the_first_occurrence() -> None:
+    autumn = datetime(2027, 11, 6, 12, tzinfo=UTC)
+    plan = local_planner("America/Chicago", autumn).plan(local_request("2027-11-07T01:30"))
+    assert plan.departure.isoformat() == "2027-11-07T01:30:00-05:00"
+
+
+def test_aware_departure_is_shown_in_the_origin_zone() -> None:
+    plan = local_planner("America/Chicago").plan(request())
+    assert plan.departure.isoformat() == "2026-12-04T09:00:00-06:00"
+
+
+def test_unknown_origin_zone_falls_back_to_utc_with_a_warning() -> None:
+    plan = local_planner(None).plan(local_request("2026-12-04T16:00"))
+    assert plan.origin_timezone == "UTC"
+    assert plan.departure == datetime(2026, 12, 4, 16, tzinfo=UTC)
+    assert "time zone is unknown" in plan.warnings[0]
+
+
+def test_request_needs_exactly_one_departure() -> None:
+    with pytest.raises(ValueError, match="exactly one"):
+        request(departure_local=datetime(2026, 12, 4, 14))
+    with pytest.raises(ValueError, match="exactly one"):
+        request(departure=None)
+
+
+def test_picked_places_are_not_geocoded() -> None:
+    class NoGeocoder:
+        def geocode(self, query: str) -> GeocodeResult:
+            raise AssertionError(f"geocoded {query!r}")
+
+    picked_a = PickedPlace("A-ville, CO", 40.0, -100.0)
+    picked_b = PickedPlace("B-town, NE", 40.0, -98.0)
+    plan = TripPlanner(NoGeocoder(), FakeRoutes([FAST]), FakeWeather(calm)).plan(
+        request(origin=picked_a, destination=picked_b)
+    )
+    assert (plan.origin.name, plan.origin.lat, plan.origin.lon) == ("A-ville, CO", 40.0, -100.0)
+    assert plan.destination.query == "B-town, NE"
+
+
+def test_picked_origin_with_typed_destination_geocodes_only_the_text() -> None:
+    seen: list[str] = []
+
+    class Recording(FakeGeocoder):
+        def geocode(self, query: str) -> GeocodeResult:
+            seen.append(query)
+            return super().geocode(query)
+
+    TripPlanner(Recording(), FakeRoutes([FAST]), FakeWeather(calm)).plan(
+        request(origin=PickedPlace("A-ville, CO", 40.0, -100.0))
+    )
+    assert seen == ["B"]
+
+
+def test_picked_places_at_the_same_spot_are_an_input_error() -> None:
+    a = PickedPlace("Here", 40.0, -100.0)
+    b = PickedPlace("Also here", 40.001, -100.001)
+    with pytest.raises(TripInputError, match="same place"):
+        planner([FAST]).plan(request(origin=a, destination=b))

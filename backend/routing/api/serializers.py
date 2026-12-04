@@ -3,22 +3,27 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from rest_framework import serializers
 
 from routing.clients.geocoding_api import normalize_query
+from routing.clients.places_api import MAX_LIMIT, MAX_QUERY_CHARS, MIN_QUERY_CHARS, PlaceSuggestion
 from routing.domain.checkpoints import METERS_PER_MILE
 from routing.domain.models import RiskLevel, ScoredCheckpoint
-from routing.services.geometry import BBox
+from routing.services.geometry import CONTINENTAL_US, BBox, in_bbox
 from routing.services.heatmap import Heatmap, validate_bbox
-from routing.services.trip_planner import PlannedRoute, TripPlan, TripRequest
+from routing.services.trip_planner import (
+    PickedPlace,
+    PlannedRoute,
+    RiskSegment,
+    TripPlan,
+    TripRequest,
+    departure_window_error,
+)
 
 INTERVALS = (10, 25, 50)
-# A departure a few minutes "in the past" is usually clock skew or time spent filling the form.
-PAST_GRACE = timedelta(minutes=5)
-MAX_AHEAD = timedelta(days=7)
 
 LEVEL_KEYS = {
     RiskLevel.LOW: "low",
@@ -44,10 +49,24 @@ def parse_aware_datetime(value: str, field: str) -> datetime:
 
 
 def check_window(when: datetime, now: datetime, what: str) -> None:
-    if when < now - PAST_GRACE:
-        raise serializers.ValidationError(f"{what} is in the past.")
-    if when > now + MAX_AHEAD:
-        raise serializers.ValidationError(f"{what} must be within 7 days from now.")
+    error = departure_window_error(when, now, what)
+    if error:
+        raise serializers.ValidationError(error)
+
+
+def parse_local_datetime(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise serializers.ValidationError(
+            "departure_local must be a local date-time, e.g. 2026-12-04T14:00."
+        ) from exc
+    if parsed.tzinfo is not None:
+        raise serializers.ValidationError(
+            "departure_local is a wall-clock time at the origin; send it without a UTC offset, "
+            "or use departure_iso."
+        )
+    return parsed
 
 
 class _LoadField(serializers.FloatField):
@@ -58,10 +77,41 @@ class _LoadField(serializers.FloatField):
         return value
 
 
+class _PlaceField(serializers.Field):  # type: ignore[type-arg]
+    """Free text to geocode, or ``{label, lat, lon}`` from a picked suggestion."""
+
+    _text = serializers.CharField(max_length=200)
+
+    def to_internal_value(self, data: Any) -> str | PickedPlace:
+        if isinstance(data, str):
+            return str(self._text.run_validation(data))
+        if not isinstance(data, dict):
+            raise serializers.ValidationError(
+                "Give a place name, or {label, lat, lon} from a suggestion."
+            )
+        label = self._text.run_validation(data.get("label", ""))
+        try:
+            lat, lon = float(data["lat"]), float(data["lon"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise serializers.ValidationError("A picked place needs numeric lat and lon.") from exc
+        # Coordinates skip the geocoder's US filter, so the same limit is enforced here.
+        if not (math.isfinite(lat) and math.isfinite(lon) and in_bbox(lat, lon, CONTINENTAL_US)):
+            raise serializers.ValidationError(f"{label} is outside the contiguous United States.")
+        return PickedPlace(str(label), lat, lon)
+
+    def to_representation(self, value: Any) -> Any:
+        return value
+
+
+def _place_text(place: str | PickedPlace) -> str:
+    return normalize_query(place.label if isinstance(place, PickedPlace) else place)
+
+
 class PlanRequestSerializer(serializers.Serializer[TripRequest]):
-    origin = serializers.CharField(max_length=200)
-    destination = serializers.CharField(max_length=200)
-    departure_iso = serializers.CharField()
+    origin = _PlaceField()
+    destination = _PlaceField()
+    departure_iso = serializers.CharField(required=False)
+    departure_local = serializers.CharField(required=False)
     load_lbs = _LoadField()
     interval_miles = serializers.ChoiceField(
         choices=INTERVALS, error_messages={"invalid_choice": "Interval must be 10, 25 or 50 miles."}
@@ -72,8 +122,19 @@ class PlanRequestSerializer(serializers.Serializer[TripRequest]):
         check_window(departure, self.context["now"], "Departure")
         return departure
 
+    def validate_departure_local(self, value: str) -> datetime:
+        # The window is checked by the planner once the origin's time zone is known.
+        return parse_local_datetime(value)
+
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if normalize_query(attrs["origin"]) == normalize_query(attrs["destination"]):
+        given = [f for f in ("departure_iso", "departure_local") if f in attrs]
+        if len(given) != 1:
+            raise serializers.ValidationError(
+                {"departure_local": "Give the departure as departure_local or departure_iso."}
+            )
+        # Picked places that are different but close together are caught by the planner's
+        # distance check after geocoding.
+        if _place_text(attrs["origin"]) == _place_text(attrs["destination"]):
             raise serializers.ValidationError(
                 {"destination": "Destination must be different from the origin."}
             )
@@ -84,10 +145,31 @@ class PlanRequestSerializer(serializers.Serializer[TripRequest]):
         return TripRequest(
             origin=data["origin"],
             destination=data["destination"],
-            departure=data["departure_iso"],
+            departure=data.get("departure_iso"),
+            departure_local=data.get("departure_local"),
             load_lbs=data["load_lbs"],
             interval_miles=int(data["interval_miles"]),
         )
+
+
+class PlacesQuerySerializer(serializers.Serializer[dict[str, Any]]):
+    q = serializers.CharField(max_length=MAX_QUERY_CHARS)
+    limit = serializers.IntegerField(min_value=1, max_value=MAX_LIMIT, default=6)
+
+    def validate_q(self, value: str) -> str:
+        query = " ".join(value.split())
+        if len(query) < MIN_QUERY_CHARS:
+            raise serializers.ValidationError(
+                f"Type at least {MIN_QUERY_CHARS} characters to search."
+            )
+        return query
+
+
+def places_json(places: list[PlaceSuggestion]) -> list[dict[str, Any]]:
+    return [
+        {"label": p.label, "name": p.name, "state": p.state, "lat": p.lat, "lon": p.lon}
+        for p in places
+    ]
 
 
 class HeatmapRequestSerializer(serializers.Serializer[dict[str, Any]]):
@@ -137,6 +219,14 @@ def _checkpoint_json(c: ScoredCheckpoint) -> dict[str, Any]:
     }
 
 
+def _segment_json(s: RiskSegment) -> dict[str, Any]:
+    return {
+        "start_index": s.start_index,
+        "end_index": s.end_index,
+        "level": None if s.level is None else LEVEL_KEYS[s.level],
+    }
+
+
 def _route_json(r: PlannedRoute) -> dict[str, Any]:
     risk = r.risk
     return {
@@ -144,6 +234,7 @@ def _route_json(r: PlannedRoute) -> dict[str, Any]:
         "name": r.name,
         "synthetic": r.route.synthetic,
         "geometry": {"type": "LineString", "coordinates": [list(c) for c in r.display_coords]},
+        "risk_segments": [_segment_json(s) for s in r.risk_segments],
         "distance_mi": round(r.route.distance_m / METERS_PER_MILE, 1),
         "duration_s": round(r.duration_s),
         "eta_arrival": _iso(r.eta_arrival),
@@ -169,7 +260,8 @@ def plan_json(plan: TripPlan) -> dict[str, Any]:
         "corridor_bbox": plan.corridor_bbox.as_list(),
         "origin": place(plan.origin),
         "destination": place(plan.destination),
-        "departure_iso": plan.request.departure.isoformat(),
+        "departure_iso": plan.departure.isoformat(),
+        "origin_timezone": plan.origin_timezone,
         "load_lbs": plan.request.load_lbs,
         "interval_miles": plan.request.interval_miles,
     }
