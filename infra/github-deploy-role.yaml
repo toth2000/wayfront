@@ -20,9 +20,16 @@ Parameters:
     Description: >-
       ARN of an existing token.actions.githubusercontent.com provider in this account.
       Leave empty to create one (an account can hold only one per URL).
+  LocalDeployerArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional IAM user/role ARN that may also assume the deploy role, for a manual deploy with
+      exactly the permissions CI has. Leave empty (the default) to trust GitHub only.
 
 Conditions:
   CreateOidcProvider: !Equals [!Ref ExistingOidcProviderArn, ""]
+  TrustLocalDeployer: !Not [!Equals [!Ref LocalDeployerArn, ""]]
 
 Resources:
   GitHubOidcProvider:
@@ -71,6 +78,11 @@ Resources:
   # resources whose names start with the API stack's name.
   CloudFormationExecutionRole:
     Type: AWS::IAM::Role
+    Metadata:
+      cfn-lint:
+        config:
+          # cfn-lint does not know apigateway:TagResource/UntagResource; see HttpApiTagging.
+          ignore_checks: [W3037]
     Properties:
       RoleName: haulcast-cfn-exec
       AssumeRolePolicyDocument:
@@ -84,6 +96,11 @@ Resources:
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
+              # With a service role, CloudFormation expands the SAM transform as this role.
+              - Sid: SamTransform
+                Effect: Allow
+                Action: cloudformation:CreateChangeSet
+                Resource: !Sub "arn:${AWS::Partition}:cloudformation:${AWS::Region}:aws:transform/Serverless-2016-10-31"
               - Sid: LambdaFunction
                 Effect: Allow
                 Action:
@@ -110,12 +127,20 @@ Resources:
                   - apigateway:PUT
                   - apigateway:PATCH
                   - apigateway:DELETE
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis"
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*"
+                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*"
+              # Tagging an HTTP API stage is authorized as apigateway:TagResource on the stage,
+              # an action missing from cfn-lint's IAM action list (W3037, ignored on this role).
+              - Sid: HttpApiTagging
+                Effect: Allow
+                Action:
                   - apigateway:TagResource
                   - apigateway:UntagResource
                 Resource:
                   - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis"
                   - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/apis/*"
-                  - !Sub "arn:${AWS::Partition}:apigateway:${AWS::Region}::/tags/*"
               - Sid: FunctionRole
                 Effect: Allow
                 Action:
@@ -127,6 +152,7 @@ Resources:
                   - iam:UpdateAssumeRolePolicy
                   - iam:ListRolePolicies
                   - iam:ListAttachedRolePolicies
+                  - iam:ListInstanceProfilesForRole
                   - iam:DetachRolePolicy
                 Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ApiStackName}-*"
               - Sid: FunctionRolePolicyBasicExecutionOnly
@@ -158,10 +184,11 @@ Resources:
                 Resource:
                   - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ApiStackName}-*"
                   - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${ApiStackName}-*:*"
+              # Read-only listing; the log group handler calls it without a resource to scope to.
               - Sid: DescribeLogGroups
                 Effect: Allow
                 Action: logs:DescribeLogGroups
-                Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*"
+                Resource: "*"
 
   # Assumed by GitHub Actions through OIDC, only from the deploy branch of one repository. It can
   # upload artifacts and drive change sets on the API stack; CloudFormation does the rest with
@@ -185,6 +212,12 @@ Resources:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
                 token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepo}:ref:refs/heads/${DeployBranch}"
+          - !If
+            - TrustLocalDeployer
+            - Effect: Allow
+              Principal: {AWS: !Ref LocalDeployerArn}
+              Action: sts:AssumeRole
+            - !Ref AWS::NoValue
       Policies:
         - PolicyName: haulcast-deploy
           PolicyDocument:
