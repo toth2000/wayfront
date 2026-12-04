@@ -6,6 +6,11 @@ Parameters:
   CorsOrigins:
     Type: String
     Description: Comma-separated frontend origins allowed to call the API (the Vercel production URL).
+    # Origins match exactly, so an empty value or a trailing slash would silently block the
+    # frontend. https only: local development reaches the API through the Vite proxy.
+    MinLength: 1
+    AllowedPattern: '^https://[A-Za-z0-9.-]+(:[0-9]+)?(,https://[A-Za-z0-9.-]+(:[0-9]+)?)*$'
+    ConstraintDescription: comma-separated https:// origins with no path, spaces or trailing slash
   DjangoSecretKey:
     Type: String
     NoEcho: true
@@ -34,8 +39,9 @@ Resources:
       Handler: config.lambda_handler.handler
       Runtime: python3.12
       Architectures: [arm64]
-      # More memory buys proportionally more CPU: faster Django import and route scoring.
-      MemorySize: 1024
+      # CPU scales with memory; 1769 MB is one full vCPU, which the route dedupe and line
+      # simplification (pure Python) need to keep a plan near 1.5 s of compute.
+      MemorySize: 1769
       # The HTTP API integration gives up at 30 s; finish (or fail) before it does.
       Timeout: 29
       LoggingConfig:
