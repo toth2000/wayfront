@@ -4,10 +4,15 @@ Description: >-
   SAM artifacts bucket. Deployed once by hand; the API stack is deployed through these roles.
 
 Parameters:
-  GitHubRepo:
+  # GitHub issues this repository's tokens with immutable IDs in the subject
+  # (owner@ownerId/repo@repoId), which also survive renames and cannot be claimed by another repo
+  # that takes the same name. Read the exact value from a failed AssumeRoleWithWebIdentity event in
+  # CloudTrail (userIdentity.userName) if it ever changes.
+  GitHubRepoSubject:
     Type: String
-    Default: toth2000/haulcast
-    Description: owner/name of the repository allowed to deploy.
+    Default: toth2000@65480420/haulcast@1483183831
+    AllowedPattern: '^[^:*?]+/[^:*?]+$'
+    Description: Repository part of the OIDC subject claim allowed to deploy (no wildcards).
   DeployBranch:
     Type: String
     Default: main
@@ -211,7 +216,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepo}:ref:refs/heads/${DeployBranch}"
+                token.actions.githubusercontent.com:sub: !Sub "repo:${GitHubRepoSubject}:ref:refs/heads/${DeployBranch}"
           - !If
             - TrustLocalDeployer
             - Effect: Allow
