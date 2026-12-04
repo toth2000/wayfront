@@ -1,0 +1,84 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Haulcast API - weather-aware truck routing (Django on Lambda behind an HTTP API)
+
+Parameters:
+  CorsOrigins:
+    Type: String
+    Description: Comma-separated frontend origins allowed to call the API (the Vercel production URL).
+  DjangoSecretKey:
+    Type: String
+    NoEcho: true
+    MinLength: 32
+    Description: Django SECRET_KEY. Pass it with --parameter-overrides; never store it in samconfig.toml.
+  AllowedHosts:
+    Type: String
+    # The API's own id cannot be referenced from the function's environment without a circular
+    # dependency, so the region's execute-api domain is allowed. The function has no other entry
+    # point (no Function URL), so this check is defence in depth.
+    Default: .execute-api.us-east-1.amazonaws.com
+    Description: Comma-separated Django ALLOWED_HOSTS.
+  UserAgent:
+    Type: String
+    Default: Haulcast/1.0 (+https://github.com/toth2000/haulcast)
+    Description: User-Agent sent to Nominatim, Photon, OSRM and Open-Meteo.
+
+Resources:
+  HaulcastFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: makefile
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-function"
+      CodeUri: .
+      Handler: config.lambda_handler.handler
+      Runtime: python3.12
+      Architectures: [arm64]
+      # More memory buys proportionally more CPU: faster Django import and route scoring.
+      MemorySize: 1024
+      # The HTTP API integration gives up at 30 s; finish (or fail) before it does.
+      Timeout: 29
+      LoggingConfig:
+        LogGroup: !Ref HaulcastLogGroup
+      Environment:
+        Variables:
+          DJANGO_SETTINGS_MODULE: config.settings
+          DJANGO_DEBUG: "0"
+          DJANGO_SECRET_KEY: !Ref DjangoSecretKey
+          DJANGO_ALLOWED_HOSTS: !Ref AllowedHosts
+          HAULCAST_CORS_ORIGINS: !Ref CorsOrigins
+          HAULCAST_LIVE_APIS: "1"
+          HAULCAST_USER_AGENT: !Ref UserAgent
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HaulcastApi
+            Path: $default
+            Method: ANY
+
+  # No CorsConfiguration here: Django answers preflights and sets CORS and Timing-Allow-Origin
+  # itself, and API Gateway's CORS handling would override those headers.
+  HaulcastApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      Name: !Sub "${AWS::StackName}"
+      # The free routing, geocoding and weather services rate-limit per client. Each Lambda
+      # container limits itself, but it cannot see the others, so cap the total here too.
+      DefaultRouteSettings:
+        ThrottlingRateLimit: 5
+        ThrottlingBurstLimit: 10
+
+  HaulcastLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-function"
+      RetentionInDays: 14
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the Haulcast API (set it as VITE_API_URL in Vercel)
+    Value: !Sub "https://${HaulcastApi}.execute-api.${AWS::Region}.amazonaws.com"
+  FunctionName:
+    Description: Lambda function name
+    Value: !Ref HaulcastFunction

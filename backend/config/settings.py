@@ -10,11 +10,20 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return os.environ.get(name, "1" if default else "0").strip().lower() in {"1", "true", "yes"}
 
 
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "dev-only-insecure-key")
+_DEV_SECRET_KEY = "dev-only-insecure-key"
+SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", _DEV_SECRET_KEY)
 DEBUG = _env_bool("DJANGO_DEBUG", default=False)
 ALLOWED_HOSTS = [
     h for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h
 ]
+
+# A deployed instance must never run on the public dev key. Tests and local dev run with fixtures,
+# so only a live configuration is held to this.
+if _env_bool("HAULCAST_LIVE_APIS") and not DEBUG and SECRET_KEY == _DEV_SECRET_KEY:
+    raise RuntimeError("DJANGO_SECRET_KEY must be set when serving live APIs with DEBUG off")
+
+# API Gateway terminates TLS and forwards the original scheme.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTALLED_APPS = [
     "corsheaders",
@@ -41,6 +50,8 @@ DATABASES: dict[str, dict[str, str]] = {}
 
 USE_TZ = True
 TIME_ZONE = "UTC"
+# English-only API; the deploy package drops Django's translation catalogs.
+USE_I18N = False
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ["rest_framework.renderers.JSONRenderer"],

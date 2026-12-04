@@ -1,0 +1,19 @@
+# Non-secret deploy settings. Secrets (DjangoSecretKey) are passed with --parameter-overrides
+# at deploy time and must never be written here.
+version = 0.1
+
+[default.global.parameters]
+stack_name = "haulcast-api"
+region = "us-east-1"
+
+[default.build.parameters]
+cached = true
+parallel = true
+
+[default.validate.parameters]
+lint = true
+
+[default.deploy.parameters]
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+fail_on_empty_changeset = false
