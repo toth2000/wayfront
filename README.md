@@ -200,3 +200,7 @@ infra/
 ```
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). Map tiles by OpenFreeMap, © OpenMapTiles, © OpenStreetMap contributors.
+
+## License
+
+Released under the [MIT License](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and [SECURITY.md](SECURITY.md) to report a vulnerability.

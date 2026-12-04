@@ -2,6 +2,9 @@
 *.md
 !/README.md
 !/LICENSE.md
+!/CODE_OF_CONDUCT.md
+!/CONTRIBUTING.md
+!/SECURITY.md
 
 
 # --- macOS ---
