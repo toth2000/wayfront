@@ -1,5 +1,7 @@
 # --- Personal / local planning ---
 *.md
+!/README.md
+!/LICENSE.md
 
 
 # --- macOS ---
