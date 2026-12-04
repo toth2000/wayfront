@@ -14,7 +14,7 @@ ORIGIN="${2:-}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-CURL_FMT='status=%{http_code} connect=%{time_connect}s ttfb=%{time_starttransfer}s total=%{time_total}s size=%{size_download}B\n'
+CURL_FMT='status=%{http_code} connect=%{time_connect}s tls=%{time_appconnect}s ttfb=%{time_starttransfer}s total=%{time_total}s size=%{size_download}B\n'
 origin_header=()
 [[ -n "$ORIGIN" ]] && origin_header=(-H "Origin: $ORIGIN")
 
@@ -58,5 +58,9 @@ PY
 
 call heatmap -X POST "$API/api/heatmap" -H 'Content-Type: application/json' \
   -d @"$WORK/heatmap_body.json"
-python3 -c 'import json,sys; h=json.load(open(sys.argv[1])); print(f"  {len(h[\"grid\"])} points x {len(h[\"frames\"])} frames")' \
-  "$WORK/heatmap.json"
+python3 - "$WORK/heatmap.json" <<'PY'
+import json, sys
+
+heatmap = json.load(open(sys.argv[1]))
+print(f"  {len(heatmap['grid'])} points x {len(heatmap['frames'])} frames")
+PY
