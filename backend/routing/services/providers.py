@@ -17,8 +17,8 @@ import httpx
 from django.conf import settings
 
 from routing.clients.fixtures import FIXTURES_DIR, FixtureTransport
-from routing.clients.geocoding_api import Geocoder, NominatimClient
-from routing.clients.places_api import PhotonClient
+from routing.clients.geocoding_api import Geocoder, NominatimClient, SuggestionCheckedGeocoder
+from routing.clients.places_api import MAX_QUERY_CHARS, MIN_QUERY_CHARS, PhotonClient
 from routing.clients.routing_api import MapboxProvider, OSRMProvider, RouteFinder, RoutingProvider
 from routing.clients.weather_api import OpenMeteoClient
 from routing.services.geometry import CONTINENTAL_US
@@ -46,11 +46,17 @@ def _offline_kwargs() -> dict[str, Any]:
 
 @cache
 def geocoder() -> Geocoder:
-    return NominatimClient(
+    nominatim = NominatimClient(
         user_agent=settings.WAYFRONT_USER_AGENT,
         country_codes=settings.WAYFRONT_GEOCODE_COUNTRIES or None,
         transport=_transport(),
         **_offline_kwargs(),
+    )
+    if not live():
+        # The check only saves waiting on live Nominatim; replayed fixtures answer at once.
+        return nominatim
+    return SuggestionCheckedGeocoder(
+        nominatim, places(), min_chars=MIN_QUERY_CHARS, max_chars=MAX_QUERY_CHARS
     )
 
 

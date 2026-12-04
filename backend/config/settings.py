@@ -67,6 +67,10 @@ CORS_ALLOWED_ORIGINS = [
     for o in os.environ.get("WAYFRONT_CORS_ORIGINS", "http://localhost:5173").split(",")
     if o.strip()
 ]
+# Cross-origin scripts can read only CORS-safelisted response headers. Server-Timing must be
+# exposed for fetch() to read it; Timing-Allow-Origin (TimingAllowOriginMiddleware) covers the
+# Resource Timing API. Both are sent to the allowed origins only.
+CORS_EXPOSE_HEADERS = ["Server-Timing"]
 
 LOGGING = {
     "version": 1,

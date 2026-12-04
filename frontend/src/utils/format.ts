@@ -1,8 +1,31 @@
 const HOUR_MS = 3_600_000
 
-export function formatMiles(miles: number): string {
-  const digits = miles < 100 ? 1 : 0
-  return `${miles.toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: digits })} mi`
+export type MileDecimals = 0 | 1
+
+/**
+ * Whole miles, unless two of ``values`` would then read the same while differing (49.8 and
+ * 50.2 are both "50 mi"), or a non-zero value would read as "0 mi". Then one decimal.
+ */
+export function mileDecimals(values: readonly number[]): MileDecimals {
+  const seen = new Map<number, number>()
+  for (const miles of values) {
+    const tenths = Math.round(miles * 10)
+    const whole = Math.round(miles)
+    if (whole === 0 && tenths !== 0) return 1
+    const other = seen.get(whole)
+    if (other !== undefined && other !== tenths) return 1
+    seen.set(whole, tenths)
+  }
+  return 0
+}
+
+export function formatMiles(miles: number, decimals: MileDecimals = 0): string {
+  return `${miles.toLocaleString('en-US', { maximumFractionDigits: decimals, minimumFractionDigits: decimals })} mi`
+}
+
+/** "10:30 PM": wall-clock time only, for a label that already names the day and zone. */
+export function formatClock(iso: string, timeZone: string): string {
+  return formatter(timeZone, { hour: 'numeric', minute: '2-digit' }).format(new Date(iso))
 }
 
 export function formatDuration(seconds: number): string {

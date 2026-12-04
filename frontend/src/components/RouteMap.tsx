@@ -20,12 +20,13 @@ import type { ApiError } from '../api/client'
 import type { PlanResponse } from '../api/types'
 import type { HeatmapFrames } from '../utils/heatmapData'
 import { sliderHours } from '../utils/heatmapData'
+import { pendingHeatmapRetry } from '../utils/heatmapRetry'
 import { checkpointFeatures, riskSegmentFeatures, routeFeatures, routesBounds } from '../utils/mapData'
 import { LEVEL_COLOR, UNKNOWN_COLOR } from '../utils/risk'
 import { TimelineStore } from '../utils/timeline'
 import { CheckpointPopup } from './CheckpointPopup'
 import { CorridorLayers } from './CorridorLayers'
-import { HeatmapSlider } from './HeatmapSlider'
+import { HeatmapSlider, type HeatmapStatus } from './HeatmapSlider'
 import { Legend } from './Legend'
 
 const MAP_STYLE = 'https://tiles.openfreemap.org/styles/positron'
@@ -94,6 +95,8 @@ export interface HeatmapQuery {
   data: HeatmapFrames | undefined
   isFetching: boolean
   error: ApiError | null
+  failureCount: number
+  failureReason: ApiError | null
   refetch: () => unknown
 }
 
@@ -123,9 +126,17 @@ export default function RouteMap({ plan, selectedRouteId, onSelectRoute, heatmap
   useEffect(() => () => timeline?.dispose(), [timeline])
   const hours = useMemo(() => (plan ? sliderHours(plan.departure_iso) : []), [plan])
   const retryHeatmap = heatmap.refetch
-  const heatmapStatus = useMemo(
-    () => ({ loading: heatmap.isFetching, error: heatmap.isFetching ? null : heatmap.error, retry: () => void retryHeatmap() }),
-    [heatmap.isFetching, heatmap.error, retryHeatmap],
+  const pendingRetry = pendingHeatmapRetry(heatmap.isFetching, heatmap.failureCount, heatmap.failureReason)
+  const retryAttempt = pendingRetry?.attempt
+  const retryDelayMs = pendingRetry?.delayMs
+  const heatmapStatus = useMemo<HeatmapStatus>(
+    () => ({
+      loading: heatmap.isFetching && retryAttempt === undefined,
+      error: heatmap.isFetching ? null : heatmap.error,
+      pendingRetry: retryAttempt === undefined || retryDelayMs === undefined ? null : { attempt: retryAttempt, delayMs: retryDelayMs },
+      retry: () => void retryHeatmap(),
+    }),
+    [heatmap.isFetching, heatmap.error, retryAttempt, retryDelayMs, retryHeatmap],
   )
 
   useEffect(() => {

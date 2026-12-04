@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  formatClock,
   formatDateTime,
   formatDuration,
   formatMiles,
   formatTime,
   formatUtcHour,
+  mileDecimals,
   normalizeLocalInput,
   toLocalInput,
   upcomingHour,
@@ -53,9 +55,38 @@ describe('datetime-local values', () => {
 describe('numbers', () => {
   it('formats miles and durations', () => {
     expect(formatMiles(1005.4)).toBe('1,005 mi')
-    expect(formatMiles(38.04)).toBe('38.0 mi')
+    expect(formatMiles(50)).toBe('50 mi')
+    expect(formatMiles(38.04, 1)).toBe('38.0 mi')
     expect(formatDuration(19.61 * 3600 * 1.1)).toBe('21 h 34 min')
     expect(formatDuration(45 * 60)).toBe('45 min')
     expect(formatDuration(7200)).toBe('2 h')
+  })
+})
+
+describe('mile precision', () => {
+  it('uses whole miles when every value reads differently', () => {
+    expect(mileDecimals([50, 779.4, 150])).toBe(0)
+    expect(mileDecimals([929.4, 1029.2, 1012.8])).toBe(0)
+  })
+
+  it('adds a decimal when two different values would read the same', () => {
+    expect(mileDecimals([49.8, 50.2])).toBe(1)
+    expect(mileDecimals([929.4, 929.2])).toBe(1)
+  })
+
+  it('keeps whole miles for values that are really equal', () => {
+    expect(mileDecimals([150, 150.01])).toBe(0)
+    expect(mileDecimals([])).toBe(0)
+  })
+
+  it('never shows a non-zero value as 0 mi', () => {
+    expect(mileDecimals([0.3])).toBe(1)
+    expect(mileDecimals([0])).toBe(0)
+  })
+})
+
+describe('clock time', () => {
+  it('gives only the wall-clock time in the zone', () => {
+    expect(formatClock('2026-12-04T04:30:00Z', 'America/Chicago')).toBe('10:30 PM')
   })
 })

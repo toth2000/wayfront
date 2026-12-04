@@ -1,5 +1,5 @@
 import type { PlanResponse } from '../api/types'
-import { formatDateTime } from '../utils/format'
+import { formatDateTime, mileDecimals } from '../utils/format'
 import { RouteSummary } from './RouteSummary'
 
 interface Props {
@@ -11,6 +11,7 @@ interface Props {
 export function RouteList({ plan, selectedRouteId, onSelect }: Props) {
   const recommended = plan.routes.find((r) => r.id === plan.recommended_route_id)
   const zone = plan.origin_timezone
+  const distanceDecimals = mileDecimals(plan.routes.map((r) => r.distance_mi))
 
   return (
     <section className="results" aria-labelledby="results-title">
@@ -52,6 +53,7 @@ export function RouteList({ plan, selectedRouteId, onSelect }: Props) {
             fastest={route.id === plan.fastest_route_id}
             selected={route.id === selectedRouteId}
             timeZone={zone}
+            distanceDecimals={distanceDecimals}
             onSelect={onSelect}
           />
         ))}

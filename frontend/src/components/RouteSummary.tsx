@@ -1,5 +1,5 @@
 import type { RouteResult } from '../api/types'
-import { formatDateTime, formatDuration, formatMiles } from '../utils/format'
+import { formatDateTime, formatDuration, formatMiles, type MileDecimals, mileDecimals } from '../utils/format'
 import { LEVEL_COLOR, LEVEL_LABEL, LEVELS, levelTextColor, nearestLevel, UNKNOWN_LABEL } from '../utils/risk'
 
 interface Props {
@@ -8,6 +8,8 @@ interface Props {
   fastest: boolean
   selected: boolean
   timeZone: string
+  /** Shared by every card, so distances that differ never read the same. */
+  distanceDecimals: MileDecimals
   onSelect: (id: string) => void
 }
 
@@ -22,16 +24,17 @@ function RiskBar({ route }: { route: RouteResult }) {
     })),
     { key: 'unknown', label: UNKNOWN_LABEL, miles: route.unknown_miles, color: undefined },
   ].filter((p) => p.miles > 0.05)
+  const decimals = mileDecimals(parts.map((p) => p.miles))
 
   return (
     <div className="risk-bar-wrap">
-      <div className="risk-bar" role="img" aria-label={parts.map((p) => `${p.label} ${formatMiles(p.miles)}`).join(', ')}>
+      <div className="risk-bar" role="img" aria-label={parts.map((p) => `${p.label} ${formatMiles(p.miles, decimals)}`).join(', ')}>
         {parts.map((p) => (
           <span
             key={p.key}
             className={p.color ? 'risk-bar__part' : 'risk-bar__part risk-bar__part--unknown'}
             style={{ width: `${(p.miles / total) * 100}%`, background: p.color }}
-            title={`${p.label}: ${formatMiles(p.miles)}`}
+            title={`${p.label}: ${formatMiles(p.miles, decimals)}`}
           />
         ))}
       </div>
@@ -39,7 +42,7 @@ function RiskBar({ route }: { route: RouteResult }) {
         {parts.map((p) => (
           <li key={p.key}>
             <span className={p.color ? 'swatch' : 'swatch swatch--unknown'} style={{ background: p.color }} />
-            {p.label} {formatMiles(p.miles)}
+            {p.label} {formatMiles(p.miles, decimals)}
           </li>
         ))}
       </ul>
@@ -47,7 +50,7 @@ function RiskBar({ route }: { route: RouteResult }) {
   )
 }
 
-export function RouteSummary({ route, recommended, fastest, selected, timeZone, onSelect }: Props) {
+export function RouteSummary({ route, recommended, fastest, selected, timeZone, distanceDecimals, onSelect }: Props) {
   const avgLevel = route.avg_risk === null ? null : nearestLevel(route.avg_risk)
   const classes = ['route-card', selected && 'is-selected', route.blocked && 'is-blocked'].filter(Boolean).join(' ')
 
@@ -91,7 +94,7 @@ export function RouteSummary({ route, recommended, fastest, selected, timeZone, 
         <dl className="route-card__stats">
           <div>
             <dt>Distance</dt>
-            <dd>{formatMiles(route.distance_mi)}</dd>
+            <dd>{formatMiles(route.distance_mi, distanceDecimals)}</dd>
           </div>
           <div>
             <dt>Drive time</dt>
@@ -126,7 +129,7 @@ export function RouteSummary({ route, recommended, fastest, selected, timeZone, 
         {route.unknown_checkpoints > 0 && (
           <p className="route-card__note">
             {route.unknown_checkpoints} checkpoint{route.unknown_checkpoints === 1 ? '' : 's'} beyond the forecast
-            horizon; {formatMiles(route.unknown_miles)} counted as unknown, never as Low.
+            horizon; {formatMiles(route.unknown_miles, mileDecimals([route.unknown_miles]))} counted as unknown, never as Low.
           </p>
         )}
       </div>

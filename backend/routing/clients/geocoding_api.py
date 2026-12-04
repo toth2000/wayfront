@@ -6,9 +6,10 @@ User-Agent, at most 1 request per second, cached results, no client-side autocom
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sized
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -19,12 +20,15 @@ from routing.clients.base import (
     DEFAULT_BACKOFF_S,
     DEFAULT_RETRIES,
     DEFAULT_USER_AGENT,
+    ExternalAPIError,
     GeocodingNotFoundError,
     InvalidResponseError,
     RateLimiter,
     json_body,
     send_with_retries,
 )
+
+logger = logging.getLogger(__name__)
 
 SERVICE = "nominatim"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org"
@@ -133,3 +137,44 @@ class NominatimClient:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise InvalidResponseError(SERVICE, "result has no usable lat/lon") from exc
+
+
+class PlaceSuggester(Protocol):
+    def suggest(self, query: str, limit: int) -> Sized: ...
+
+
+class SuggestionCheckedGeocoder:
+    """A geocoder that answers "not found" at once when the place search has nothing either.
+
+    Nominatim can take 15 s or more on multi-word nonsense ("asdf qwer main street
+    springfield") while it tries combinations of the words, and longer than the client's
+    timeout, so the retry is what finally answers. Photon, which the place suggestions already
+    use, answers the same text in about a second and is fuzzier: when it has no US match, the
+    text names no place a truck can drive to. Anything it does match, and anything it cannot
+    answer (down, rate-limited), still goes to the wrapped geocoder for the coordinates.
+    """
+
+    def __init__(
+        self,
+        geocoder: Geocoder,
+        places: PlaceSuggester,
+        *,
+        min_chars: int,
+        max_chars: int,
+    ) -> None:
+        self._geocoder = geocoder
+        self._places = places
+        self._min_chars = min_chars
+        self._max_chars = max_chars
+
+    def geocode(self, query: str) -> GeocodeResult:
+        key = normalize_query(query)
+        if self._min_chars <= len(key) <= self._max_chars:
+            try:
+                matches = len(self._places.suggest(key, 1))
+            except ExternalAPIError as exc:
+                logger.info("place search unavailable for the not-found check: %s", exc)
+            else:
+                if matches == 0:
+                    raise GeocodingNotFoundError(SERVICE, query)
+        return self._geocoder.geocode(query)

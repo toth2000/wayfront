@@ -78,7 +78,7 @@ External calls for one trip, as reported by the `calls_*` entries in `Server-Tim
 - OSRM: 2 (one alternatives request plus one detour). This rises to at most 5 if the detours keep matching existing routes.
 - Open-Meteo: 1 for the plan and 1 for the heatmap. Large requests are split by URL length.
 - Nominatim: 0–2 (none for picked places, and cached for 24 h).
-- Photon: one request per search after a 300 ms debounce, for queries of at least 3 characters, cached for 24 h on the server.
+- Photon: one request per search after a 300 ms debounce, for queries of at least 3 characters, cached for 24 h on the server. Typed text is also checked with Photon before Nominatim (see Reliability); this is usually a cache hit from the suggestions.
 
 To speed up the plan, the timezone data is loaded during Lambda's init phase. Route geometry is simplified for display before it is sent, and responses are gzipped.
 
@@ -87,6 +87,8 @@ To speed up the plan, the timezone data is loaded during Lambda's init phase. Ro
 - **Fewer than 3 routes from OSRM**: synthetic alternatives are built through offset waypoints. If no distinct third route exists, for example on short trips, the plan returns what it has with a warning.
 - **Time budget**: all external calls in a request share a 24 s budget, under the 29 s gateway and Lambda limit. Each attempt's timeout is cut to the time left, and no retry starts once the budget is spent. Synthetic routing stops after 12 s. A slow upstream service therefore produces a readable 504 instead of a gateway error with no CORS headers.
 - **Timeouts and retries**: each client has its own timeout (Photon 4 s, Nominatim 6 s, OSRM 10 s, Open-Meteo 12 s) and retries twice with backoff starting at 0.5 s. A 429 response is not retried.
+- **Unknown places fail fast**: Nominatim can take 15 s or more on multi-word nonsense, longer than its timeout, so the retry used to be what answered. Typed text is first searched with Photon, which answers in about a second and matches more loosely. If Photon finds no US place, the plan returns 400 at once; otherwise, or if Photon is unavailable, Nominatim geocodes as before.
+- **Heatmap after a long plan**: a coast-to-coast plan at 10 mi spacing uses most of Open-Meteo's per-minute budget, so the heatmap requested right after it can get a 503. The UI retries a 503 after 20 s and then 40 s, with a countdown and a Retry button, and the routes stay usable meanwhile.
 - **Caches**: per-process TTL caches hold weather for 30 min, keyed by 0.1° cell and hour. Geocoding and place searches are cached for 24 h.
 - **Weather snapping**: every weather lookup is snapped to a 0.1° cell (about 7 miles) and deduplicated across routes. Checkpoints keep their true coordinates for display. The heatmap grid uses the same cells, so it reuses cached data.
 - **Rate limits**: there is a per-process limit of 1 request/s for Nominatim and OSRM and 2 requests/s for Photon. API Gateway caps the whole API at 5 requests/s with bursts of 10.

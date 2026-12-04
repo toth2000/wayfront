@@ -16,6 +16,8 @@ def test_allowed_origin_gets_cors_and_timing_allow_origin(api: Client) -> None:
     response = post_plan(api, Origin=ALLOWED_ORIGIN)
     assert response["Access-Control-Allow-Origin"] == ALLOWED_ORIGIN  # type: ignore[index]
     assert response["Timing-Allow-Origin"] == ALLOWED_ORIGIN  # type: ignore[index]
+    assert response["Access-Control-Expose-Headers"] == "Server-Timing"  # type: ignore[index]
+    assert response.has_header("Server-Timing")  # type: ignore[attr-defined]
     assert "Origin" in response["Vary"]  # type: ignore[index]
 
 
@@ -23,6 +25,11 @@ def test_other_origins_get_neither(api: Client) -> None:
     response = post_plan(api, Origin=OTHER_ORIGIN)
     assert not response.has_header("Access-Control-Allow-Origin")  # type: ignore[attr-defined]
     assert not response.has_header("Timing-Allow-Origin")  # type: ignore[attr-defined]
+    assert not response.has_header("Access-Control-Expose-Headers")  # type: ignore[attr-defined]
+
+
+def test_no_origin_gets_no_exposed_headers(api: Client) -> None:
+    assert not post_plan(api).has_header("Access-Control-Expose-Headers")  # type: ignore[attr-defined]
 
 
 def test_timing_allow_origin_on_errors_too(api: Client) -> None:

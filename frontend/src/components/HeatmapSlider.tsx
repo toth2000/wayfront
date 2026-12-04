@@ -2,8 +2,9 @@ import { type CSSProperties, useEffect, useMemo, useState } from 'react'
 
 import type { ApiError } from '../api/client'
 import type { RouteResult } from '../api/types'
-import { formatTime } from '../utils/format'
+import { formatClock, formatTime } from '../utils/format'
 import { hourIndex } from '../utils/heatmapData'
+import type { PendingRetry } from '../utils/heatmapRetry'
 import { type TimelineStore, useTimeline } from '../utils/timeline'
 import { truckPosition } from '../utils/truckPosition'
 
@@ -12,6 +13,8 @@ const PLAY_STEP_MS = 500
 export interface HeatmapStatus {
   loading: boolean
   error: ApiError | null
+  /** An automatic retry is waiting because the weather provider is rate-limiting. */
+  pendingRetry: PendingRetry | null
   retry: () => void
 }
 
@@ -30,6 +33,28 @@ function truckLabel(route: RouteResult | undefined, instant: string | undefined)
   if (truck.state === 'before') return 'Before departure'
   if (truck.state === 'arrived') return 'Arrived'
   return `Truck near mile ${Math.round(truck.mile)}`
+}
+
+/** Seconds left on one retry wait; remount it (key) for the next wait. */
+function RetryCountdown({ delayMs, onRetry }: { delayMs: number; onRetry: () => void }) {
+  const [left, setLeft] = useState(Math.ceil(delayMs / 1000))
+
+  useEffect(() => {
+    const due = Date.now() + delayMs
+    const timer = window.setInterval(() => {
+      setLeft(Math.max(0, Math.ceil((due - Date.now()) / 1000)))
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [delayMs])
+
+  return (
+    <span className="timeline__error">
+      Weather provider is rate-limiting; {left > 0 ? `retrying in ${left} s…` : 'retrying now…'}{' '}
+      <button type="button" className="link-button" onClick={onRetry}>
+        Retry
+      </button>
+    </span>
+  )
 }
 
 export function HeatmapSlider({ store, hours, departureIso, route, timeZone, heatmap }: Props) {
@@ -58,6 +83,10 @@ export function HeatmapSlider({ store, hours, departureIso, route, timeZone, hea
 
   const instant = hours[hour]
   const timeLabel = instant ? formatTime(instant, timeZone) : ''
+  // The slider moves in whole hours from the departure hour; when the truck leaves mid-hour,
+  // say so, or "10:00 PM" next to a 10:30 PM departure looks like a mismatch.
+  const departsMidHour = instant !== undefined && hour === departIndex && Date.parse(instant) !== Date.parse(departureIso)
+  const departLabel = departsMidHour ? `departs ${formatClock(departureIso, timeZone)}` : ''
 
   return (
     <section className="timeline" aria-label="Forecast time">
@@ -73,6 +102,7 @@ export function HeatmapSlider({ store, hours, departureIso, route, timeZone, hea
         </button>
         <p className="timeline__label" aria-live="polite">
           <strong>{timeLabel}</strong>
+          {departLabel && <span> · {departLabel}</span>}
           <span className="muted"> · +{hour} h</span>
           <span className="timeline__truck"> · {truckLabel(route, instant)}</span>
         </p>
@@ -94,7 +124,7 @@ export function HeatmapSlider({ store, hours, departureIso, route, timeZone, hea
           step={1}
           value={hour}
           aria-label="Hours after departure"
-          aria-valuetext={`${timeLabel}, ${hour} hours after the departure hour`}
+          aria-valuetext={`${timeLabel}, ${hour} hours after the departure hour${departLabel ? `, ${departLabel}` : ''}`}
           onChange={(e) => {
             setPlaying(false)
             store.requestHour(Number(e.target.value))
@@ -116,6 +146,9 @@ export function HeatmapSlider({ store, hours, departureIso, route, timeZone, hea
 
       <p className="timeline__status">
         {heatmap.loading && 'Loading the weather heatmap…'}
+        {heatmap.pendingRetry && (
+          <RetryCountdown key={heatmap.pendingRetry.attempt} delayMs={heatmap.pendingRetry.delayMs} onRetry={heatmap.retry} />
+        )}
         {heatmap.error && (
           <span className="timeline__error">
             Heatmap unavailable: {heatmap.error.message}{' '}

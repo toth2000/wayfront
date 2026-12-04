@@ -7,7 +7,12 @@ from routing.clients.base import (
     InvalidResponseError,
 )
 from routing.clients.fixtures import FixtureTransport
-from routing.clients.geocoding_api import NominatimClient, normalize_query
+from routing.clients.geocoding_api import (
+    NominatimClient,
+    SuggestionCheckedGeocoder,
+    normalize_query,
+)
+from routing.clients.places_api import MAX_QUERY_CHARS, MIN_QUERY_CHARS, PhotonClient
 from routing.tests.clients.helpers import (
     TRIP,
     CountingLimiter,
@@ -120,3 +125,85 @@ def test_bad_responses_raise_invalid_response(response: httpx.Response) -> None:
 
 def test_normalize_query() -> None:
     assert normalize_query("  Denver,\tCO ") == "denver, co"
+
+
+# --- Fast not-found through the place search -----------------------------------------------
+
+
+def city(name: str, country: str) -> dict[str, object]:
+    return {
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [-104.99, 39.74]},
+        "properties": {
+            "type": "city",
+            "osm_key": "place",
+            "name": name,
+            "state": "Colorado",
+            "countrycode": country,
+        },
+    }
+
+
+US_FEATURE = city("Denver", "US")
+CANADA_FEATURE = city("Toronto", "CA")
+NOMINATIM_DENVER = [{"lat": "39.74", "lon": "-104.99", "display_name": "Denver, Colorado"}]
+
+
+def photon(*responses: httpx.Response | Exception) -> tuple[PhotonClient, Scripted]:
+    transport = Scripted(*responses)
+    return PhotonClient(transport=transport, limiter=None, sleep=no_sleep), transport
+
+
+def features(*items: object) -> httpx.Response:
+    return httpx.Response(200, json={"type": "FeatureCollection", "features": list(items)})
+
+
+def checked(places: PhotonClient, nominatim: Scripted) -> SuggestionCheckedGeocoder:
+    client, _, _ = make(nominatim)
+    return SuggestionCheckedGeocoder(
+        client, places, min_chars=MIN_QUERY_CHARS, max_chars=MAX_QUERY_CHARS
+    )
+
+
+def test_nonsense_is_not_found_without_waiting_on_nominatim() -> None:
+    # Nominatim would time out on this text and be retried; it must not be asked at all.
+    places, _ = photon(features())
+    nominatim = Scripted(httpx.ReadTimeout("slow"), httpx.ReadTimeout("slow"))
+    geocoder = checked(places, nominatim)
+    with pytest.raises(GeocodingNotFoundError) as exc:
+        geocoder.geocode("asdfghjkl qwertyuiop zxcvbnm main street springfield")
+    assert exc.value.query == "asdfghjkl qwertyuiop zxcvbnm main street springfield"
+    assert nominatim.requests == []
+
+
+def test_matches_outside_the_us_count_as_nothing() -> None:
+    places, _ = photon(features(CANADA_FEATURE))
+    nominatim = Scripted()
+    with pytest.raises(GeocodingNotFoundError):
+        checked(places, nominatim).geocode("Toronto")
+    assert nominatim.requests == []
+
+
+def test_a_matched_place_is_still_geocoded_by_nominatim() -> None:
+    places, _ = photon(features(US_FEATURE))
+    nominatim = Scripted(httpx.Response(200, json=NOMINATIM_DENVER))
+    result = checked(places, nominatim).geocode("Denver, CO")
+    assert (result.lat, result.lon) == (39.74, -104.99)
+    assert len(nominatim.requests) == 1
+
+
+def test_place_search_failure_falls_back_to_nominatim() -> None:
+    places, transport = photon(httpx.Response(429), httpx.Response(503), httpx.Response(503))
+    nominatim = Scripted(httpx.Response(200, json=NOMINATIM_DENVER))
+    assert checked(places, nominatim).geocode("Denver, CO").display_name == "Denver, Colorado"
+    assert len(transport.requests) == 1  # 429 is not retried
+    assert len(nominatim.requests) == 1
+
+
+def test_text_too_short_for_the_place_search_goes_straight_to_nominatim() -> None:
+    places, transport = photon()
+    nominatim = Scripted(httpx.Response(200, json=[]))
+    with pytest.raises(GeocodingNotFoundError):
+        checked(places, nominatim).geocode("zz")
+    assert transport.requests == []
+    assert len(nominatim.requests) == 1
