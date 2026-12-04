@@ -167,7 +167,7 @@ export function TripForm({ pending, error, onSubmit }: Props) {
             min={1}
             step="any"
             value={values.loadLbs}
-            placeholder="35000"
+            placeholder="e.g. 35,000"
             onChange={(e) => update('loadLbs', e.target.value)}
           />
           {load.message}

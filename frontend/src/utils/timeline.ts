@@ -57,7 +57,8 @@ export class TimelineStore {
 }
 
 export function useTimeline<T>(store: TimelineStore, select: (state: TimelineState) => T): T {
-  return useSyncExternalStore(store.subscribe, () => select(store.getState()))
+  const snapshot = (): T => select(store.getState())
+  return useSyncExternalStore(store.subscribe, snapshot, snapshot)
 }
 
 /**

@@ -243,6 +243,10 @@ a {
   background: #8792a2;
 }
 
+.legend__toggle {
+  display: none;
+}
+
 @media (max-width: 900px) {
   .legend {
     bottom: 30px;
@@ -254,6 +258,36 @@ a {
 
   .legend__lines {
     display: none;
+  }
+}
+
+@media (max-width: 599px) {
+  .legend {
+    padding: 0;
+  }
+
+  .legend__toggle {
+    display: block;
+    padding: 6px 10px;
+    font: inherit;
+    font-weight: 600;
+    color: inherit;
+    background: none;
+    border: 0;
+    cursor: pointer;
+  }
+
+  .legend:not(.is-open) .legend__body {
+    display: none;
+  }
+
+  .legend__body {
+    padding: 0 8px;
+  }
+
+  .legend .weather-attribution {
+    margin: 0;
+    padding: 0 10px 6px;
   }
 }
 

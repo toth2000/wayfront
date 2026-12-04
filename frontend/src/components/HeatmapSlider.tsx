@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useMemo, useState } from 'react'
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useMemo, useState } from 'react'
 
 import type { ApiError } from '../api/client'
 import type { RouteResult } from '../api/types'
@@ -9,6 +9,7 @@ import { type TimelineStore, useTimeline } from '../utils/timeline'
 import { truckPosition } from '../utils/truckPosition'
 
 const PLAY_STEP_MS = 500
+const HOUR_MS = 3_600_000
 
 export interface HeatmapStatus {
   loading: boolean
@@ -83,10 +84,33 @@ export function HeatmapSlider({ store, hours, departureIso, route, timeZone, hea
 
   const instant = hours[hour]
   const timeLabel = instant ? formatTime(instant, timeZone) : ''
-  // The slider moves in whole hours from the departure hour; when the truck leaves mid-hour,
-  // say so, or "10:00 PM" next to a 10:30 PM departure looks like a mismatch.
-  const departsMidHour = instant !== undefined && hour === departIndex && Date.parse(instant) !== Date.parse(departureIso)
+  // The slider moves in whole hours from the departure hour, so a 10:30 PM departure first
+  // shows as 10:00 PM; name the real time in that hour instead of "Before departure". The
+  // Depart mark uses the nearest hour (11 PM here), like a checkpoint's forecast hour.
+  const departure = Date.parse(departureIso)
+  const start = instant === undefined ? NaN : Date.parse(instant)
+  const departsMidHour = start < departure && departure < start + HOUR_MS
   const departLabel = departsMidHour ? `departs ${formatClock(departureIso, timeZone)}` : ''
+  const truck = departsMidHour ? '' : truckLabel(route, instant)
+
+  const status: ReactNode[] = []
+  if (heatmap.loading) status.push('Loading the weather heatmap…')
+  if (heatmap.pendingRetry) {
+    status.push(
+      <RetryCountdown key={heatmap.pendingRetry.attempt} delayMs={heatmap.pendingRetry.delayMs} onRetry={heatmap.retry} />,
+    )
+  }
+  if (heatmap.error) {
+    status.push(
+      <span className="timeline__error">
+        Heatmap unavailable: {heatmap.error.message}{' '}
+        <button type="button" className="link-button" onClick={heatmap.retry}>
+          Try again
+        </button>
+      </span>,
+    )
+  }
+  if (!heatmap.loading && !heatmap.error && arriveIndex === null && route) status.push('Arrival is beyond the 48 h slider.')
 
   return (
     <section className="timeline" aria-label="Forecast time">
@@ -104,7 +128,7 @@ export function HeatmapSlider({ store, hours, departureIso, route, timeZone, hea
           <strong>{timeLabel}</strong>
           {departLabel && <span> · {departLabel}</span>}
           <span className="muted"> · +{hour} h</span>
-          <span className="timeline__truck"> · {truckLabel(route, instant)}</span>
+          {truck && <span className="timeline__truck"> · {truck}</span>}
         </p>
         <label className="timeline__toggle">
           <input
@@ -145,19 +169,12 @@ export function HeatmapSlider({ store, hours, departureIso, route, timeZone, hea
       </div>
 
       <p className="timeline__status">
-        {heatmap.loading && 'Loading the weather heatmap…'}
-        {heatmap.pendingRetry && (
-          <RetryCountdown key={heatmap.pendingRetry.attempt} delayMs={heatmap.pendingRetry.delayMs} onRetry={heatmap.retry} />
-        )}
-        {heatmap.error && (
-          <span className="timeline__error">
-            Heatmap unavailable: {heatmap.error.message}{' '}
-            <button type="button" className="link-button" onClick={heatmap.retry}>
-              Try again
-            </button>
-          </span>
-        )}
-        {!heatmap.loading && !heatmap.error && arriveIndex === null && route && 'Arrival is beyond the 48 h slider.'}
+        {status.map((item, i) => (
+          <Fragment key={i}>
+            {i > 0 && ' · '}
+            {item}
+          </Fragment>
+        ))}
       </p>
     </section>
   )

@@ -158,10 +158,20 @@ def _compare(best: RouteOption, other: RouteOption) -> str:
         # Only reachable through a cycle of near-equal averages (see ``recommend``).
         extra = format_duration(best.duration_s - other.duration_s)
         return (
-            f"{best.name} and {other.name} have the same weather risk and {other.name} is "
+            f"{best.name} and {other.name} have a similar average risk and {other.name} is "
             f"{extra} faster; {best.name} is preferred because it has the lowest average risk "
             "of the closely matched routes."
         )
+
+    # Averages within the tolerance, so time decided. High and worse miles are equal by now,
+    # but Moderate miles may not be: name them rather than calling the risk the same.
+    b_mod = round(best.risk.miles(RiskLevel.MODERATE), 1)
+    o_mod = round(other.risk.miles(RiskLevel.MODERATE), 1)
+    if o_mod < b_mod:
+        return _small_risk_tradeoff(best, other)
+    if o_mod > b_mod:
+        b, o = _fmt_pair(b_mod, o_mod)
+        return f"{best.name} has {b} Moderate miles vs {o} on {other.name}; {time}."
 
     if bk[_DURATION] != ok[_DURATION]:
         saved = format_duration(other.duration_s - best.duration_s)
@@ -174,6 +184,25 @@ def _compare(best: RouteOption, other: RouteOption) -> str:
         f"{best.name} and {other.name} are equal on weather risk and travel time; "
         f"{best.name} is listed first."
     )
+
+
+def _small_risk_tradeoff(best: RouteOption, other: RouteOption) -> str:
+    """``other`` has fewer Moderate miles, but its average risk is within the tolerance."""
+    level = RiskLevel.MODERATE
+    b_miles, o_miles = best.risk.miles(level), other.risk.miles(level)
+    factors = _driver_phrase(best.risk.dominant_drivers(level))
+    why = f" ({factors})" if factors else ""
+    if round(o_miles, 1) == 0:
+        fewer = f"avoids {_fmt_one(b_miles)} {level.label} miles{why}"
+    else:
+        o, b = _fmt_pair(o_miles, b_miles)
+        fewer = f"has {o} {level.label} miles vs {b} on {best.name}{why}"
+    if round(best.duration_s) == round(other.duration_s):
+        verdict = f" and travel time is the same; {best.name} is listed first"
+    else:
+        slower = format_duration(other.duration_s - best.duration_s)
+        verdict = f", so the faster {best.name} is recommended; {other.name} is {slower} slower"
+    return f"{other.name} {fewer}, but the overall risk difference is small{verdict}."
 
 
 def _tradeoff(best: RouteOption, other: RouteOption, level: RiskLevel) -> str:

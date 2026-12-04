@@ -358,6 +358,18 @@ def _diluted(
     return RouteOption(route_id, f"Route {route_id}", minutes * 60, risk)
 
 
+def _with_drivers(risk: RouteRisk, drivers: dict[RiskLevel, dict[Driver, float]]) -> RouteRisk:
+    return RouteRisk(
+        total_miles=risk.total_miles,
+        miles_per_level=risk.miles_per_level,
+        unknown_miles=risk.unknown_miles,
+        unknown_checkpoints=risk.unknown_checkpoints,
+        avg_risk=risk.avg_risk,
+        blocked=risk.blocked,
+        driver_miles=drivers,
+    )
+
+
 def test_longer_route_cannot_win_by_diluting_its_average_with_low_miles() -> None:
     # Same 150 Moderate miles; C's 100 extra Low miles lower its average from 0.162 to 0.146.
     a = _diluted("A", total=929, low=779, moderate=150, avg=0.162, minutes=18 * 60 + 44)
@@ -368,6 +380,52 @@ def test_longer_route_cannot_win_by_diluting_its_average_with_low_miles() -> Non
         "Route A and Route C have the same weather risk; Route A is 2 h 38 min faster."
     ]
     assert "0.1" not in rec.reasons[0]
+
+
+def test_small_average_difference_with_fewer_moderate_miles_names_the_tradeoff() -> None:
+    # LA -> NYC: C's extra 409 Low miles dilute away A's 110 Moderate miles of rain.
+    a = _diluted("A", total=2794, low=2684, moderate=110, avg=0.04, minutes=2400)
+    a = RouteOption(a.route_id, a.name, a.duration_s, _with_drivers(a.risk, {M: {R: 110}}))
+    c = _diluted("C", total=3093, low=3093, moderate=0, avg=0.0, minutes=2400 + 6 * 60 + 38)
+    for options in ([a, c], [c, a]):
+        assert recommend(options).reasons == [
+            "Route C avoids 110 Moderate miles (rain), but the overall risk difference is "
+            "small, so the faster Route A is recommended; Route C is 6 h 38 min slower."
+        ]
+
+
+def test_small_average_difference_with_some_moderate_miles_on_both() -> None:
+    a = option("A", moderate=150, avg=0.15, duration_min=600)
+    c = option("C", moderate=40, avg=0.12, duration_min=700)
+    assert recommend([a, c]).reasons == [
+        "Route C has 40 Moderate miles vs 150 on Route A, but the overall risk difference is "
+        "small, so the faster Route A is recommended; Route C is 1 h 40 min slower."
+    ]
+
+
+def test_small_average_difference_with_equal_times_lists_the_first_route() -> None:
+    a = option("A", moderate=150, avg=0.15, duration_min=600)
+    c = option("C", moderate=40, avg=0.12, duration_min=600)
+    assert recommend([c, a]).reasons == [
+        "Route C has 40 Moderate miles vs 150 on Route A, but the overall risk difference is "
+        "small and travel time is the same; Route A is listed first."
+    ]
+
+
+def test_faster_winner_with_fewer_moderate_miles_says_so() -> None:
+    a = option("A", moderate=40, avg=0.12, duration_min=600)
+    c = option("C", moderate=150, avg=0.15, duration_min=700)
+    assert recommend([a, c]).reasons == [
+        "Route A has 40 Moderate miles vs 150 on Route C; it is also 1 h 40 min faster."
+    ]
+
+
+def test_same_weather_risk_only_when_level_miles_match() -> None:
+    a = option("A", moderate=150.04, avg=0.15, duration_min=600)
+    c = option("C", moderate=150.0, avg=0.12, duration_min=700)
+    assert recommend([a, c]).reasons == [
+        "Route A and Route C have the same weather risk; Route A is 1 h 40 min faster."
+    ]
 
 
 def test_material_average_difference_still_decides() -> None:
@@ -447,7 +505,7 @@ def test_cycle_of_close_averages_is_settled_safety_first_in_any_order() -> None:
         rec = recommend(list(perm))
         assert [r.route_id for r in rec.ranked] == ["A", "B", "C"]
         assert rec.reasons == [
-            "Route A and Route B have the same weather risk and Route B is 1 h faster; "
+            "Route A and Route B have a similar average risk and Route B is 1 h faster; "
             "Route A is preferred because it has the lowest average risk of the closely "
             "matched routes.",
             "Route A and Route C have the same No Travel, Severe and High miles; "
