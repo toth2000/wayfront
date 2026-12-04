@@ -51,7 +51,7 @@ class FixtureTransport(httpx.BaseTransport):
         if data is None:
             raise MissingFixtureError(
                 f"no recorded fixture for {key}. Record one with "
-                "HAULCAST_LIVE_APIS=1 python scripts/record_fixtures.py"
+                "WAYFRONT_LIVE_APIS=1 python scripts/record_fixtures.py"
             )
         body = data["body"]
         content = json.dumps(body).encode() if not isinstance(body, str) else body.encode()

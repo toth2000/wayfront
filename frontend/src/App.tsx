@@ -27,8 +27,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <h1>Haulcast</h1>
-        <p className="tagline">Weather-aware truck routing</p>
+        <h1>Wayfront</h1>
       </header>
 
       <main className="app-main">

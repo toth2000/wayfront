@@ -1,6 +1,6 @@
 """Record the HTTP fixtures the test suite replays. Makes ~10 live calls in total.
 
-    HAULCAST_LIVE_APIS=1 python scripts/record_fixtures.py \
+    WAYFRONT_LIVE_APIS=1 python scripts/record_fixtures.py \
         [--geocoding-only | --heatmap-only | --weather-only MILES | --places-only]
 
 Overwrites routing/tests/fixtures/. Respects every usage policy: Nominatim and OSRM go through
@@ -44,7 +44,7 @@ def record_geocoding(rec: RecordingTransport, user_agent: str) -> tuple[LatLon, 
     geocoder = NominatimClient(
         transport=rec,
         user_agent=user_agent,
-        country_codes=os.environ.get("HAULCAST_GEOCODE_COUNTRIES", DEFAULT_COUNTRY_CODES),
+        country_codes=os.environ.get("WAYFRONT_GEOCODE_COUNTRIES", DEFAULT_COUNTRY_CODES),
     )
     rec.prefix = "nominatim/denver"
     origin = geocoder.geocode(ORIGIN)
@@ -106,9 +106,9 @@ def record_places(rec: RecordingTransport, user_agent: str) -> None:
 
 
 def main() -> None:
-    if os.environ.get("HAULCAST_LIVE_APIS") != "1":
-        sys.exit("Refusing to call live APIs: set HAULCAST_LIVE_APIS=1 to record fixtures.")
-    user_agent = os.environ.get("HAULCAST_USER_AGENT", DEFAULT_USER_AGENT)
+    if os.environ.get("WAYFRONT_LIVE_APIS") != "1":
+        sys.exit("Refusing to call live APIs: set WAYFRONT_LIVE_APIS=1 to record fixtures.")
+    user_agent = os.environ.get("WAYFRONT_USER_AGENT", DEFAULT_USER_AGENT)
     rec = RecordingTransport(FIXTURES_DIR)
 
     if "--geocoding-only" in sys.argv:

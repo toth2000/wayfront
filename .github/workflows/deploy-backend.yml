@@ -53,7 +53,7 @@ jobs:
         working-directory: .
         run: |
           if [ -z "$CORS_ORIGINS" ]; then
-            echo "::error::Repository variable CORS_ORIGINS is empty. Set it to the frontend's production origin, e.g. https://haulcast-blond.vercel.app"
+            echo "::error::Repository variable CORS_ORIGINS is empty. Set it to the frontend's production origin, e.g. https://wayfront.vercel.app"
             exit 1
           fi
           origin='https://[A-Za-z0-9.-]+(:[0-9]+)?'

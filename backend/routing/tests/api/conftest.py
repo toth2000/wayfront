@@ -13,9 +13,9 @@ ALLOWED_ORIGIN = "http://localhost:5173"
 @pytest.fixture(autouse=True)
 def offline(settings: Any) -> Iterator[None]:
     """Recorded fixtures, OSRM (not Mapbox), fresh clients and caches for every test."""
-    settings.HAULCAST_LIVE_APIS = False
+    settings.WAYFRONT_LIVE_APIS = False
     settings.MAPBOX_TOKEN = ""
-    settings.HAULCAST_GEOCODE_COUNTRIES = "us"
+    settings.WAYFRONT_GEOCODE_COUNTRIES = "us"
     settings.CORS_ALLOWED_ORIGINS = [ALLOWED_ORIGIN]
     providers.reset()
     yield

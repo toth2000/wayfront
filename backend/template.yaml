@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
-Description: Haulcast API - weather-aware truck routing (Django on Lambda behind an HTTP API)
+Description: Wayfront API (Django on Lambda behind an HTTP API)
 
 Parameters:
   CorsOrigins:
@@ -9,7 +9,7 @@ Parameters:
     # Origins match exactly, so an empty value or a trailing slash would silently block the
     # frontend. https only: local development reaches the API through the Vite proxy.
     MinLength: 1
-    Default: https://haulcast-blond.vercel.app
+    Default: https://wayfront.vercel.app
     AllowedPattern: '^https://[A-Za-z0-9.-]+(:[0-9]+)?(,https://[A-Za-z0-9.-]+(:[0-9]+)?)*$'
     ConstraintDescription: comma-separated https:// origins with no path, spaces or trailing slash
   DjangoSecretKey:
@@ -26,11 +26,11 @@ Parameters:
     Description: Comma-separated Django ALLOWED_HOSTS.
   UserAgent:
     Type: String
-    Default: Haulcast/1.0 (+https://github.com/toth2000/haulcast)
+    Default: Wayfront/1.0 (+https://github.com/toth2000/wayfront)
     Description: User-Agent sent to Nominatim, Photon, OSRM and Open-Meteo.
 
 Resources:
-  HaulcastFunction:
+  WayfrontFunction:
     Type: AWS::Serverless::Function
     Metadata:
       BuildMethod: makefile
@@ -46,27 +46,27 @@ Resources:
       # The HTTP API integration gives up at 30 s; finish (or fail) before it does.
       Timeout: 29
       LoggingConfig:
-        LogGroup: !Ref HaulcastLogGroup
+        LogGroup: !Ref WayfrontLogGroup
       Environment:
         Variables:
           DJANGO_SETTINGS_MODULE: config.settings
           DJANGO_DEBUG: "0"
           DJANGO_SECRET_KEY: !Ref DjangoSecretKey
           DJANGO_ALLOWED_HOSTS: !Ref AllowedHosts
-          HAULCAST_CORS_ORIGINS: !Ref CorsOrigins
-          HAULCAST_LIVE_APIS: "1"
-          HAULCAST_USER_AGENT: !Ref UserAgent
+          WAYFRONT_CORS_ORIGINS: !Ref CorsOrigins
+          WAYFRONT_LIVE_APIS: "1"
+          WAYFRONT_USER_AGENT: !Ref UserAgent
       Events:
         Api:
           Type: HttpApi
           Properties:
-            ApiId: !Ref HaulcastApi
+            ApiId: !Ref WayfrontApi
             Path: $default
             Method: ANY
 
   # No CorsConfiguration here: Django answers preflights and sets CORS and Timing-Allow-Origin
   # itself, and API Gateway's CORS handling would override those headers.
-  HaulcastApi:
+  WayfrontApi:
     Type: AWS::Serverless::HttpApi
     Properties:
       Name: !Sub "${AWS::StackName}"
@@ -76,7 +76,7 @@ Resources:
         ThrottlingRateLimit: 5
         ThrottlingBurstLimit: 10
 
-  HaulcastLogGroup:
+  WayfrontLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-function"
@@ -84,8 +84,8 @@ Resources:
 
 Outputs:
   ApiUrl:
-    Description: Base URL of the Haulcast API (set it as VITE_API_URL in Vercel)
-    Value: !Sub "https://${HaulcastApi}.execute-api.${AWS::Region}.amazonaws.com"
+    Description: Base URL of the Wayfront API (set it as VITE_API_URL in Vercel)
+    Value: !Sub "https://${WayfrontApi}.execute-api.${AWS::Region}.amazonaws.com"
   FunctionName:
     Description: Lambda function name
-    Value: !Ref HaulcastFunction
+    Value: !Ref WayfrontFunction

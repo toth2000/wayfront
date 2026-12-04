@@ -16,7 +16,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_USER_AGENT = "Haulcast/1.0 (+https://github.com/toth2000/haulcast)"
+DEFAULT_USER_AGENT = "Wayfront/1.0 (+https://github.com/toth2000/wayfront)"
 DEFAULT_RETRIES = 2
 DEFAULT_BACKOFF_S = 0.5
 
@@ -109,7 +109,7 @@ class CallStats:
 
 
 _current_stats: contextvars.ContextVar[CallStats | None] = contextvars.ContextVar(
-    "haulcast_call_stats", default=None
+    "wayfront_call_stats", default=None
 )
 
 
@@ -130,7 +130,7 @@ def current_stats() -> CallStats | None:
 
 # Absolute deadline on the monotonic clock for every external call in the current request.
 _deadline: contextvars.ContextVar[float | None] = contextvars.ContextVar(
-    "haulcast_deadline", default=None
+    "wayfront_deadline", default=None
 )
 
 

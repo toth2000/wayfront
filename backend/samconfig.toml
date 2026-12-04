@@ -3,7 +3,7 @@
 version = 0.1
 
 [default.global.parameters]
-stack_name = "haulcast-api"
+stack_name = "wayfront-api"
 region = "us-east-1"
 
 [default.build.parameters]

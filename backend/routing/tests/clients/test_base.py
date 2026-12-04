@@ -189,7 +189,7 @@ def test_fixture_key_ignores_param_order_and_secrets() -> None:
 
 def test_missing_fixture_fails_loudly(tmp_path: object) -> None:
     client = httpx.Client(transport=FixtureTransport())
-    with pytest.raises(MissingFixtureError, match="HAULCAST_LIVE_APIS=1"):
+    with pytest.raises(MissingFixtureError, match="WAYFRONT_LIVE_APIS=1"):
         client.get("https://example.test/never-recorded")
 
 

@@ -135,7 +135,7 @@ def test_weather_failures_map_to_clear_statuses(
 def test_unrecorded_trip_offline_explains_itself(api: Client) -> None:
     status, body = post(api, "/api/plan", plan_body(origin="Omaha, NE"))
     assert status == 503
-    assert "HAULCAST_LIVE_APIS=1" in body["error"]
+    assert "WAYFRONT_LIVE_APIS=1" in body["error"]
 
 
 def test_malformed_json_is_a_400(api: Client) -> None:

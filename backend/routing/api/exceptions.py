@@ -75,7 +75,7 @@ def handle_exception(exc: Exception, context: dict[str, Any]) -> Response | None
         logger.warning("offline mode: %s", exc)
         return _error(
             "Offline mode has no recorded data for this request. "
-            "Set HAULCAST_LIVE_APIS=1 to use the live services.",
+            "Set WAYFRONT_LIVE_APIS=1 to use the live services.",
             status.HTTP_503_SERVICE_UNAVAILABLE,
         )
 

@@ -58,7 +58,7 @@ async function requestJson<T>(path: string, init: RequestInit & { timeoutMs: num
     if (err instanceof DOMException && err.name === 'TimeoutError') {
       throw new ApiError('The server took too long to answer. Please try again.', 0)
     }
-    throw new ApiError('Could not reach the Haulcast server. Check your connection and try again.', 0)
+    throw new ApiError('Could not reach the Wayfront server. Check your connection and try again.', 0)
   }
 
   const data: unknown = await response.json().catch(() => null)

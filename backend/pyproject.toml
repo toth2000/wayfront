@@ -1,7 +1,7 @@
 [project]
-name = "haulcast-backend"
+name = "wayfront-backend"
 version = "0.1.0"
-description = "Haulcast API: weather-aware truck routing"
+description = "Wayfront API"
 requires-python = ">=3.12"
 
 [tool.pytest.ini_options]

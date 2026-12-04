@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke-test a deployed Haulcast API with a handful of live calls:
+# Smoke-test a deployed Wayfront API with a handful of live calls:
 # place search, a Denver -> Chicago plan, and the heatmap for that plan's corridor.
 # Prints HTTP status, client-side timings and the server's Server-Timing breakdown.
 #

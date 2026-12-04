@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Haulcast deploy bootstrap - GitHub Actions OIDC role, CloudFormation execution role and the
+  Wayfront deploy bootstrap - GitHub Actions OIDC role, CloudFormation execution role and the
   SAM artifacts bucket. Deployed once by hand; the API stack is deployed through these roles.
 
 Parameters:
@@ -10,7 +10,7 @@ Parameters:
   # CloudTrail (userIdentity.userName) if it ever changes.
   GitHubRepoSubject:
     Type: String
-    Default: toth2000@65480420/haulcast@1483183831
+    Default: toth2000@65480420/wayfront@1483183831
     AllowedPattern: '^[^:*?]+/[^:*?]+$'
     Description: Repository part of the OIDC subject claim allowed to deploy (no wildcards).
   DeployBranch:
@@ -18,7 +18,7 @@ Parameters:
     Default: main
   ApiStackName:
     Type: String
-    Default: haulcast-api
+    Default: wayfront-api
   ExistingOidcProviderArn:
     Type: String
     Default: ""
@@ -89,7 +89,7 @@ Resources:
           # cfn-lint does not know apigateway:TagResource/UntagResource; see HttpApiTagging.
           ignore_checks: [W3037]
     Properties:
-      RoleName: haulcast-cfn-exec
+      RoleName: wayfront-cfn-exec
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
@@ -97,7 +97,7 @@ Resources:
             Principal: {Service: cloudformation.amazonaws.com}
             Action: sts:AssumeRole
       Policies:
-        - PolicyName: haulcast-api-resources
+        - PolicyName: wayfront-api-resources
           PolicyDocument:
             Version: "2012-10-17"
             Statement:
@@ -201,7 +201,7 @@ Resources:
   GitHubDeployRole:
     Type: AWS::IAM::Role
     Properties:
-      RoleName: haulcast-github-deploy
+      RoleName: wayfront-github-deploy
       MaxSessionDuration: 3600
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
@@ -224,7 +224,7 @@ Resources:
               Action: sts:AssumeRole
             - !Ref AWS::NoValue
       Policies:
-        - PolicyName: haulcast-deploy
+        - PolicyName: wayfront-deploy
           PolicyDocument:
             Version: "2012-10-17"
             Statement:

@@ -1,4 +1,4 @@
-"""Django settings for Haulcast. Everything configurable comes from environment variables."""
+"""Django settings for Wayfront. Everything configurable comes from environment variables."""
 
 import os
 from pathlib import Path
@@ -19,7 +19,7 @@ ALLOWED_HOSTS = [
 
 # A deployed instance must never run on the public dev key. Tests and local dev run with fixtures,
 # so only a live configuration is held to this.
-if _env_bool("HAULCAST_LIVE_APIS") and not DEBUG and SECRET_KEY == _DEV_SECRET_KEY:
+if _env_bool("WAYFRONT_LIVE_APIS") and not DEBUG and SECRET_KEY == _DEV_SECRET_KEY:
     raise RuntimeError("DJANGO_SECRET_KEY must be set when serving live APIs with DEBUG off")
 
 # API Gateway terminates TLS and forwards the original scheme.
@@ -64,7 +64,7 @@ REST_FRAMEWORK = {
 
 CORS_ALLOWED_ORIGINS = [
     o.strip()
-    for o in os.environ.get("HAULCAST_CORS_ORIGINS", "http://localhost:5173").split(",")
+    for o in os.environ.get("WAYFRONT_CORS_ORIGINS", "http://localhost:5173").split(",")
     if o.strip()
 ]
 
@@ -78,11 +78,11 @@ LOGGING = {
 
 # Routing APIs return car travel times; trucks are slower.
 TRUCK_DURATION_FACTOR = float(os.environ.get("TRUCK_DURATION_FACTOR", "1.10"))
-HAULCAST_LIVE_APIS = _env_bool("HAULCAST_LIVE_APIS", default=False)
+WAYFRONT_LIVE_APIS = _env_bool("WAYFRONT_LIVE_APIS", default=False)
 MAPBOX_TOKEN = os.environ.get("MAPBOX_TOKEN", "")
 # Nominatim's usage policy requires a User-Agent that identifies the application.
-HAULCAST_USER_AGENT = os.environ.get(
-    "HAULCAST_USER_AGENT", "Haulcast/1.0 (+https://github.com/toth2000/haulcast)"
+WAYFRONT_USER_AGENT = os.environ.get(
+    "WAYFRONT_USER_AGENT", "Wayfront/1.0 (+https://github.com/toth2000/wayfront)"
 )
 # Nominatim countrycodes filter (comma-separated ISO codes). Empty = worldwide.
-HAULCAST_GEOCODE_COUNTRIES = os.environ.get("HAULCAST_GEOCODE_COUNTRIES", "us").strip()
+WAYFRONT_GEOCODE_COUNTRIES = os.environ.get("WAYFRONT_GEOCODE_COUNTRIES", "us").strip()

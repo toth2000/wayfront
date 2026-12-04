@@ -89,11 +89,6 @@ a {
   letter-spacing: 0.01em;
 }
 
-.tagline {
-  font-size: 14px;
-  opacity: 0.85;
-}
-
 .app-main {
   flex: 1;
   min-height: 0;

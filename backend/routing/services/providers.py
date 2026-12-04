@@ -1,7 +1,7 @@
 """Build the external clients from settings. One instance of each per process.
 
 The clients hold the TTL caches and the process-wide rate limiters, so they must outlive a
-single request. With ``HAULCAST_LIVE_APIS`` off, every client replays recorded fixtures and
+single request. With ``WAYFRONT_LIVE_APIS`` off, every client replays recorded fixtures and
 the clock is pinned to the moment the fixture trip was recorded; otherwise the recorded
 departure would already be in the past and no plan could be made offline.
 """
@@ -27,7 +27,7 @@ FIXTURE_TRIP_FILE = FIXTURES_DIR / "trips" / "denver_chicago.json"
 
 
 def live() -> bool:
-    return bool(settings.HAULCAST_LIVE_APIS)
+    return bool(settings.WAYFRONT_LIVE_APIS)
 
 
 @cache
@@ -47,8 +47,8 @@ def _offline_kwargs() -> dict[str, Any]:
 @cache
 def geocoder() -> Geocoder:
     return NominatimClient(
-        user_agent=settings.HAULCAST_USER_AGENT,
-        country_codes=settings.HAULCAST_GEOCODE_COUNTRIES or None,
+        user_agent=settings.WAYFRONT_USER_AGENT,
+        country_codes=settings.WAYFRONT_GEOCODE_COUNTRIES or None,
         transport=_transport(),
         **_offline_kwargs(),
     )
@@ -57,7 +57,7 @@ def geocoder() -> Geocoder:
 @cache
 def places() -> PhotonClient:
     return PhotonClient(
-        user_agent=settings.HAULCAST_USER_AGENT,
+        user_agent=settings.WAYFRONT_USER_AGENT,
         transport=_transport(),
         search_box=CONTINENTAL_US,
         **_offline_kwargs(),
@@ -69,18 +69,18 @@ def route_finder() -> RouteFinder:
     provider: RoutingProvider
     if settings.MAPBOX_TOKEN:
         provider = MapboxProvider(
-            settings.MAPBOX_TOKEN, user_agent=settings.HAULCAST_USER_AGENT, transport=_transport()
+            settings.MAPBOX_TOKEN, user_agent=settings.WAYFRONT_USER_AGENT, transport=_transport()
         )
     else:
         provider = OSRMProvider(
-            user_agent=settings.HAULCAST_USER_AGENT, transport=_transport(), **_offline_kwargs()
+            user_agent=settings.WAYFRONT_USER_AGENT, transport=_transport(), **_offline_kwargs()
         )
     return RouteFinder(provider)
 
 
 @cache
 def weather() -> OpenMeteoClient:
-    return OpenMeteoClient(user_agent=settings.HAULCAST_USER_AGENT, transport=_transport(), now=now)
+    return OpenMeteoClient(user_agent=settings.WAYFRONT_USER_AGENT, transport=_transport(), now=now)
 
 
 @cache

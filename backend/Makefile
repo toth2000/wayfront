@@ -5,7 +5,7 @@
 PIP_TARGET_FLAGS = --platform manylinux2014_aarch64 --only-binary=:all: \
 	--python-version 3.12 --implementation cp
 
-build-HaulcastFunction:
+build-WayfrontFunction:
 	python3 -m pip install --quiet --no-compile -r requirements.txt $(PIP_TARGET_FLAGS) \
 		--target "$(ARTIFACTS_DIR)"
 	cp -R config routing "$(ARTIFACTS_DIR)/"
@@ -14,4 +14,4 @@ build-HaulcastFunction:
 	# Translation catalogs: the API answers in English only (USE_I18N is off).
 	find "$(ARTIFACTS_DIR)" \( -name "*.mo" -o -name "*.po" \) -delete
 
-.PHONY: build-HaulcastFunction
+.PHONY: build-WayfrontFunction
