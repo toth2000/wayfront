@@ -9,16 +9,32 @@ even when it shows 0 No Travel miles (a No Travel checkpoint between two unknown
 Miles are compared at 0.1 mi and duration at whole seconds, so interpolation noise cannot
 outweigh a real difference further down the order. Average risk only decides when the two
 averages differ by at least ``AVG_RISK_TIE``.
+
+All routes share the origin and destination, but the stretch from each end to the nearest
+checkpoint has a different length on each route. When that stretch takes its level from the
+endpoint itself on both routes being compared, it says nothing about which road is safer, so
+it is left out of that comparison (``comparable``). Displayed miles are never changed.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
-from routing.domain.models import Driver, RiskLevel, RouteOption
+from routing.domain.models import (
+    Driver,
+    EndSegment,
+    RiskLevel,
+    RouteOption,
+    RouteRisk,
+    ScoredCheckpoint,
+)
+
+End = Literal["first", "last"]
 
 # A distance-weighted average falls whenever Low miles are added, so a longer detour with the
 # same risky stretches scores a slightly lower average than the direct road. Differences
@@ -57,8 +73,76 @@ def avg_risk_differs(a: RouteOption, b: RouteOption) -> bool:
     return round(abs(a_avg - b_avg), 9) >= AVG_RISK_TIE
 
 
+def _end(risk: RouteRisk, end: End) -> EndSegment | None:
+    return risk.first_segment if end == "first" else risk.last_segment
+
+
+def _from_endpoint(segment: EndSegment) -> bool:
+    """The stretch's level is the endpoint's own (not raised by the route's own checkpoint)."""
+    return segment.level == segment.endpoint.level
+
+
+def shared_ends(a: RouteOption, b: RouteOption) -> list[End]:
+    """The ends whose stretch takes the same level from the endpoint itself on both routes."""
+    shared: list[End] = []
+    for end in ("first", "last"):
+        ea, eb = _end(a.risk, end), _end(b.risk, end)
+        if (
+            ea is not None
+            and eb is not None
+            and ea.endpoint.level == eb.endpoint.level
+            and _from_endpoint(ea)
+            and _from_endpoint(eb)
+        ):
+            shared.append(end)
+    return shared
+
+
+def _without(option: RouteOption, ends: Sequence[End]) -> RouteOption:
+    risk = option.risk
+    found = (_end(risk, end) for end in ends)
+    # On a route with no checkpoint between the ends, one segment is both ends: drop it once.
+    segments = {s.index: s for s in found if s is not None}.values()
+    if not segments:
+        return option
+
+    miles = dict(risk.miles_per_level)
+    drivers = {level: dict(by) for level, by in risk.driver_miles.items()}
+    unknown = risk.unknown_miles
+    known = sum(miles.values())
+    weighted = 0.0 if risk.avg_risk is None else risk.avg_risk * known
+    for seg in segments:
+        if seg.level is None:
+            unknown -= seg.miles
+            continue
+        miles[seg.level] -= seg.miles
+        known -= seg.miles
+        weighted -= seg.level * seg.miles
+        assessment = seg.endpoint.assessment
+        for d in assessment.drivers if assessment else ():
+            by = drivers.get(seg.level, {})
+            if d in by:
+                by[d] = max(0.0, by[d] - seg.miles)
+    adjusted = dataclasses.replace(
+        risk,
+        total_miles=risk.total_miles - sum(seg.miles for seg in segments),
+        miles_per_level={level: max(0.0, m) for level, m in miles.items()},
+        unknown_miles=max(0.0, unknown),
+        avg_risk=weighted / known if known > 1e-9 else None,
+        driver_miles=drivers,
+    )
+    return dataclasses.replace(option, risk=adjusted)
+
+
+def comparable(a: RouteOption, b: RouteOption) -> tuple[RouteOption, RouteOption]:
+    """``a`` and ``b`` without the end stretches that only reflect checkpoint spacing."""
+    ends = shared_ends(a, b)
+    return _without(a, ends), _without(b, ends)
+
+
 def compare_routes(a: RouteOption, b: RouteOption) -> int:
     """Negative if ``a`` ranks better than ``b``, positive if worse, 0 only for the same id."""
+    a, b = comparable(a, b)
     ak, bk = ranking_key(a), ranking_key(b)
     if ak[:_AVG] != bk[:_AVG]:
         return -1 if ak[:_AVG] < bk[:_AVG] else 1
@@ -78,7 +162,10 @@ class Recommendation:
         return self.ranked[0]
 
 
-def recommend(options: Sequence[RouteOption]) -> Recommendation:
+def recommend(
+    options: Sequence[RouteOption], *, origin: str | None = None, destination: str | None = None
+) -> Recommendation:
+    """Rank ``options``; ``origin``/``destination`` name the trip's ends in the reasons."""
     if not options:
         raise ValueError("need at least one route to recommend")
     # The average-risk tolerance is not transitive: 0.00 ~ 0.04 and 0.04 ~ 0.08, yet 0.00 is
@@ -90,7 +177,11 @@ def recommend(options: Sequence[RouteOption]) -> Recommendation:
     wins = [sum(beats(o) < beats(other) for other in options) for o in options]
     order = sorted(range(len(options)), key=lambda i: (-wins[i], ranking_key(options[i])))
     ranked = tuple(options[i] for i in order)
-    return Recommendation(ranked=ranked, reasons=_reasons(ranked))
+    names: dict[End, str] = {
+        "first": origin or "The origin",
+        "last": destination or "The destination",
+    }
+    return Recommendation(ranked=ranked, reasons=_reasons(ranked, names))
 
 
 _LEVEL_KEYS = (
@@ -101,24 +192,102 @@ _LEVEL_KEYS = (
 )
 
 
-def _reasons(ranked: tuple[RouteOption, ...]) -> list[str]:
+def _reasons(ranked: tuple[RouteOption, ...], names: dict[End, str]) -> list[str]:
     best = ranked[0]
+    dangerous_ends = [end for end in ("first", "last") if _dangerous_on_every_route(ranked, end)]
+    reasons = [_endpoint_warning(ranked, end, names[end]) for end in dangerous_ends]
     if len(ranked) == 1:
-        return [f"{best.name} is the only route available."]
+        return [*reasons, f"{best.name} is the only route available."]
 
-    reasons: list[str] = []
-    if best.risk.blocked:
+    if best.risk.blocked and not _blocked_only_at(best, dangerous_ends):
         reasons.append(
             "Every route crosses No Travel conditions. Do not depart as planned; "
             f"{best.name} has the fewest No Travel miles."
         )
-    reasons.extend(_compare(best, other) for other in ranked[1:])
+    reasons.extend(_compare(*comparable(best, other)) for other in ranked[1:])
+    reasons.extend(_end_note(ranked, end, names[end]) for end in _ends_left_out(ranked))
     if best.risk.unknown_miles > 0:
         reasons.append(
             f"{_fmt_one(best.risk.unknown_miles)} miles of {best.name} have no forecast yet "
             "(ETA beyond the forecast horizon)."
         )
     return reasons
+
+
+def _dangerous_on_every_route(ranked: Sequence[RouteOption], end: End) -> bool:
+    for option in ranked:
+        segment = _end(option.risk, end)
+        level = None if segment is None else segment.endpoint.level
+        if level is None or level < RiskLevel.SEVERE:
+            return False
+    return True
+
+
+def _blocked_only_at(option: RouteOption, ends: Sequence[End]) -> bool:
+    """Every No Travel checkpoint of ``option`` is one of ``ends``."""
+    points = {
+        id(s.endpoint): s.endpoint
+        for s in (_end(option.risk, end) for end in ends)
+        if s is not None and s.endpoint.level is RiskLevel.NO_TRAVEL
+    }
+    return bool(points) and option.risk.no_travel_checkpoints <= len(points)
+
+
+def _endpoint_warning(ranked: Sequence[RouteOption], end: End, place: str) -> str:
+    """E.g. "Montauk, NY itself has No Travel conditions (wind 47 mph at this load) ..."."""
+    points = [s.endpoint for o in ranked if (s := _end(o.risk, end)) is not None]
+    levels = {p.level for p in points if p.level is not None}
+    worst_case = min(levels)
+    label = worst_case.label if len(levels) == 1 else f"{worst_case.label} or worse"
+    # The weather on the recommended route, which is the one the driver is shown first.
+    conditions = _conditions(points[0])
+    detail = f" ({conditions})" if conditions else ""
+    when = "departure time" if end == "first" else "arrival time"
+    every = "on every route" if len(ranked) > 1 else "on this route"
+    return (
+        f"{place} itself has {label} conditions{detail} at your {when} {every}; "
+        "consider a later departure."
+    )
+
+
+def _conditions(point: ScoredCheckpoint) -> str:
+    """The factors behind a checkpoint's level, with their values: "wind 47 mph at this load"."""
+    if point.weather is None or point.assessment is None:
+        return ""
+    w, drivers = point.weather, point.assessment.drivers
+    parts: list[str] = []
+    if Driver.WIND in drivers:
+        load = " at this load" if Driver.LOAD in drivers else ""
+        parts.append(f"wind {w.wind_mph:.0f} mph{load}")
+    if Driver.RAIN in drivers:
+        parts.append(f"rain {w.rain_in_hr:.2f} in/hr")
+    if Driver.SNOW in drivers:
+        parts.append(f"snow {w.snow_in_hr:.1f} in/hr")
+    return " and ".join(parts)
+
+
+def _ends_left_out(ranked: Sequence[RouteOption]) -> list[End]:
+    """Ends left out of every comparison with the winner, where that changes a risk count."""
+    best, others = ranked[0], ranked[1:]
+    out: list[End] = []
+    for end in ("first", "last"):
+        segment = _end(best.risk, end)
+        if segment is None or segment.level is RiskLevel.LOW:
+            continue
+        if all(end in shared_ends(best, other) for other in others):
+            out.append(end)
+    return out
+
+
+def _end_note(ranked: Sequence[RouteOption], end: End, place: str) -> str:
+    segment = _end(ranked[0].risk, end)
+    assert segment is not None
+    level = "without a forecast" if segment.level is None else segment.level.label
+    stretch = f"first stretch from {place}" if end == "first" else f"last stretch into {place}"
+    return (
+        f"The {stretch} is {level} on every route because of {place} itself, so its miles are "
+        "not compared: their number depends only on where the nearest checkpoint falls."
+    )
 
 
 def _compare(best: RouteOption, other: RouteOption) -> str:

@@ -126,6 +126,7 @@ class Place:
     name: str
     lat: float
     lon: float
+    label: str  # "Montauk, NY": how reasons and errors name the place
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +245,7 @@ class TripPlanner:
         a, b = LatLon(origin.lat, origin.lon), LatLon(destination.lat, destination.lon)
         if miles_between(a, b) < SAME_PLACE_MILES:
             raise TripInputError(
-                f"Origin and destination are the same place ({origin.name}).", "destination"
+                f"Origin and destination are the same place ({origin.label}).", "destination"
             )
         found = self._routes.find_routes(a, b, deadline=started + self._routing_budget_s)
         routes = found[: len(ROUTE_IDS)]
@@ -287,7 +288,7 @@ class TripPlanner:
                     eta_arrival=cps[-1].eta,
                 )
             )
-        recommendation = recommend(options)
+        recommendation = recommend(options, origin=origin.label, destination=destination.label)
         corridor = buffer_bbox(
             bbox_of(r.route.geometry.coordinates for r in planned), CORRIDOR_BUFFER_MILES
         )
@@ -325,15 +326,14 @@ class TripPlanner:
 
         def place(end: str | PickedPlace, field: str) -> Place:
             if isinstance(end, PickedPlace):
-                return Place(end.label, end.label, end.lat, end.lon)
+                return Place(end.label, end.label, end.lat, end.lon, end.label)
             hit = found[end]
+            label = hit.label or hit.display_name
             # The geocoder's US filter includes Alaska and Hawaii; picked places are held to
             # the contiguous states, so typed text is too (Alaska routes through Canada).
             if not in_bbox(hit.lat, hit.lon, CONTINENTAL_US):
-                raise TripInputError(
-                    f"{hit.display_name} is outside the contiguous United States.", field
-                )
-            return Place(end, hit.display_name, hit.lat, hit.lon)
+                raise TripInputError(f"{label} is outside the contiguous United States.", field)
+            return Place(end, hit.display_name, hit.lat, hit.lon, label)
 
         return place(req.origin, "origin"), place(req.destination, "destination")
 

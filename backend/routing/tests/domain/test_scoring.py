@@ -177,3 +177,21 @@ def test_load_driver_is_tracked_with_wind() -> None:
 def test_unknown_segments_have_no_driver_miles() -> None:
     risk = score_route([cp(0, H, R), cp(10, None), cp(20, H, R)])
     assert risk.driver_miles == {}
+
+
+def test_end_segments_and_no_travel_checkpoints_are_recorded() -> None:
+    cps = [cp(0, M, Driver.WIND), cp(10, L), cp(30, NT, Driver.WIND), cp(36, NT, Driver.WIND)]
+    risk = score_route(cps)
+    assert risk.first_segment is not None and risk.last_segment is not None
+    assert (risk.first_segment.endpoint, risk.first_segment.level) == (cps[0], M)
+    assert (risk.first_segment.miles, risk.first_segment.index) == (10, 0)
+    assert (risk.last_segment.endpoint, risk.last_segment.level) == (cps[-1], NT)
+    assert (risk.last_segment.miles, risk.last_segment.index) == (6, 2)
+    assert risk.no_travel_checkpoints == 2
+
+
+def test_one_segment_is_both_ends() -> None:
+    risk = score_route([cp(0, L), cp(5, H, Driver.RAIN)])
+    assert risk.first_segment is not None and risk.last_segment is not None
+    assert risk.first_segment.index == risk.last_segment.index == 0
+    assert risk.last_segment.level is H

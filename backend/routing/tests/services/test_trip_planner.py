@@ -17,7 +17,18 @@ PLACES = {
     "a": GeocodeResult(40.0, -100.0, "Place A"),
     "b": GeocodeResult(40.0, -98.0, "Place B"),
     "near a": GeocodeResult(40.001, -100.001, "Next door to A"),
-    "anchorage": GeocodeResult(61.22, -149.9, "Anchorage, Alaska"),
+    "anchorage": GeocodeResult(
+        61.22,
+        -149.9,
+        "Anchorage, Municipality of Anchorage, Alaska, United States",
+        "Anchorage, AK",
+    ),
+    "montauk": GeocodeResult(
+        40.0, -98.0, "Montauk, Suffolk County, New York, United States", "Montauk, NY"
+    ),
+    "montauk again": GeocodeResult(
+        40.001, -98.001, "Montauk, Suffolk County, New York, United States", "Montauk, NY"
+    ),
 }
 
 
@@ -114,8 +125,9 @@ def test_calm_weather_picks_the_fastest_route() -> None:
 def test_typed_place_outside_the_contiguous_us_is_rejected_before_routing(field: str) -> None:
     routes = FakeRoutes([FAST])
     trip = TripPlanner(FakeGeocoder(), routes, FakeWeather(calm))
-    with pytest.raises(TripInputError, match="outside the contiguous United States") as exc:
+    with pytest.raises(TripInputError) as exc:
         trip.plan(request(**{field: "Anchorage"}))
+    assert str(exc.value) == "Anchorage, AK is outside the contiguous United States."
     assert exc.value.field == field
     assert routes.deadlines == []
 
@@ -362,3 +374,26 @@ def test_picked_places_at_the_same_spot_are_an_input_error() -> None:
     b = PickedPlace("Also here", 40.001, -100.001)
     with pytest.raises(TripInputError, match="same place"):
         planner([FAST]).plan(request(origin=a, destination=b))
+
+
+def test_typed_places_are_named_city_and_state_in_messages() -> None:
+    with pytest.raises(TripInputError) as exc:
+        planner([FAST]).plan(request(origin="Montauk", destination="Montauk again"))
+    assert str(exc.value) == "Origin and destination are the same place (Montauk, NY)."
+
+
+def test_typed_destination_is_named_city_and_state_in_reasons() -> None:
+    def gale_at_montauk(lat: float, lon: float, eta: datetime) -> WeatherSample:
+        wind = 47.0 if lon > -98.01 else 5.0
+        return WeatherSample(eta, wind, None, 0.0, 0.0)
+
+    plan = planner([FAST, SLOW], gale_at_montauk).plan(request(destination="Montauk"))
+    assert plan.reasons[0].startswith("Montauk, NY itself has No Travel conditions")
+    # The full name is kept for the map.
+    assert plan.destination.name == "Montauk, Suffolk County, New York, United States"
+
+
+def test_a_result_without_a_short_label_is_named_by_its_full_name() -> None:
+    with pytest.raises(TripInputError) as exc:
+        planner([FAST]).plan(request(origin="A", destination="Near A"))
+    assert str(exc.value) == "Origin and destination are the same place (Place A)."

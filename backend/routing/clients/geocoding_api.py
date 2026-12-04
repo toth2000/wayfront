@@ -48,7 +48,46 @@ _CACHE_SIZE = 2048
 class GeocodeResult:
     lat: float
     lon: float
-    display_name: str
+    display_name: str  # Nominatim's full name: "Montauk, Suffolk County, New York, United States"
+    label: str = ""  # short, like a picked suggestion: "Montauk, NY"; empty if none could be built
+
+
+# Results that are a town in themselves: naming the town they are in would repeat or mislead
+# (a village is often inside a larger "town" in New York and New England).
+_SETTLEMENTS = frozenset({"city", "town", "village", "hamlet", "municipality", "census"})
+_LOCALITY_KEYS = ("city", "town", "village", "hamlet")
+
+
+def short_label(item: dict[str, object]) -> str:
+    """ "City, ST" or "Place, City, ST" from a result with ``addressdetails``; "" if unusable.
+
+    Mirrors the place suggestions' labels, so a typed and a picked place read the same in
+    reasons and errors.
+    """
+    address = item.get("address")
+    if not isinstance(address, dict):
+        return ""
+
+    def text(mapping: dict[str, object], key: str) -> str:
+        value = mapping.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    locality = next((text(address, k) for k in _LOCALITY_KEYS if text(address, k)), "")
+    name = text(item, "name")
+    if not name:
+        # A bare street address.
+        name = f"{text(address, 'house_number')} {text(address, 'road')}".strip() or locality
+    if not name:
+        return ""
+
+    parts = [name]
+    if text(item, "addresstype") not in _SETTLEMENTS and locality and locality != name:
+        parts.append(locality)
+    iso = text(address, "ISO3166-2-lvl4")  # "US-NY"
+    state = iso.removeprefix("US-") if iso.startswith("US-") else text(address, "state")
+    if state:
+        parts.append(state)
+    return ", ".join(parts)
 
 
 class Geocoder(Protocol):
@@ -108,7 +147,12 @@ class NominatimClient:
         return result
 
     def _lookup(self, query: str) -> GeocodeResult | None:
-        params: dict[str, str | int] = {"q": query, "format": "jsonv2", "limit": 1}
+        params: dict[str, str | int] = {
+            "q": query,
+            "format": "jsonv2",
+            "limit": 1,
+            "addressdetails": 1,
+        }
         if self._country_codes:
             params["countrycodes"] = self._country_codes
         request = self._http.build_request("GET", f"{self._base_url}/search", params=params)
@@ -134,6 +178,7 @@ class NominatimClient:
                 lat=float(first["lat"]),
                 lon=float(first["lon"]),
                 display_name=str(first.get("display_name", query)),
+                label=short_label(first),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise InvalidResponseError(SERVICE, "result has no usable lat/lon") from exc

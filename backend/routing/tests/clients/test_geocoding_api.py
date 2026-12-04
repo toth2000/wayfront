@@ -11,6 +11,7 @@ from routing.clients.geocoding_api import (
     NominatimClient,
     SuggestionCheckedGeocoder,
     normalize_query,
+    short_label,
 )
 from routing.clients.places_api import MAX_QUERY_CHARS, MIN_QUERY_CHARS, PhotonClient
 from routing.tests.clients.helpers import (
@@ -37,6 +38,7 @@ def test_geocodes_a_recorded_city() -> None:
     assert result.lat == pytest.approx(39.739, abs=0.01)
     assert result.lon == pytest.approx(-104.985, abs=0.01)
     assert "Denver" in result.display_name
+    assert result.label == "Denver, CO"
 
 
 def test_sends_an_identifying_user_agent_and_minimal_params() -> None:
@@ -48,6 +50,7 @@ def test_sends_an_identifying_user_agent_and_minimal_params() -> None:
     assert "python-httpx" not in request.headers["User-Agent"]
     assert request.url.params["format"] == "jsonv2"
     assert request.url.params["limit"] == "1"
+    assert request.url.params["addressdetails"] == "1"
 
 
 def test_results_are_cached_by_normalized_query() -> None:
@@ -207,3 +210,56 @@ def test_text_too_short_for_the_place_search_goes_straight_to_nominatim() -> Non
         checked(places, nominatim).geocode("zz")
     assert transport.requests == []
     assert len(nominatim.requests) == 1
+
+
+# --- Short labels ("City, ST") --------------------------------------------------------------
+
+
+def result(name: str, addresstype: str, **address: str) -> dict[str, object]:
+    return {"name": name, "addresstype": addresstype, "address": address}
+
+
+@pytest.mark.parametrize(
+    ("item", "label"),
+    [
+        (
+            result("Montauk", "census", census="Montauk", municipality="Town of East Hampton",
+                   county="Suffolk County", state="New York", **{"ISO3166-2-lvl4": "US-NY"}),
+            "Montauk, NY",
+        ),
+        (
+            result("Chicago", "city", city="Chicago", state="Illinois",
+                   **{"ISO3166-2-lvl4": "US-IL"}),
+            "Chicago, IL",
+        ),
+        (
+            # A village inside a larger New York "town": the town is not named.
+            result("Sag Harbor", "village", village="Sag Harbor", town="Southampton",
+                   state="New York", **{"ISO3166-2-lvl4": "US-NY"}),
+            "Sag Harbor, NY",
+        ),
+        (
+            result("White House", "office", house_number="1600",
+                   road="Pennsylvania Avenue Northwest", city="Washington",
+                   state="District of Columbia", **{"ISO3166-2-lvl4": "US-DC"}),
+            "White House, Washington, DC",
+        ),
+        (
+            result("", "building", house_number="1701", road="Wynkoop Street", city="Denver",
+                   state="Colorado", **{"ISO3166-2-lvl4": "US-CO"}),
+            "1701 Wynkoop Street, Denver, CO",
+        ),
+        (
+            # No state code: the state's own name is better than none.
+            result("Joplin", "city", city="Joplin", state="Missouri"),
+            "Joplin, Missouri",
+        ),
+    ],
+)  # fmt: skip
+def test_short_label(item: dict[str, object], label: str) -> None:
+    assert short_label(item) == label
+
+
+def test_no_label_without_address_details() -> None:
+    assert short_label({"name": "Denver", "display_name": "Denver, Colorado, United States"}) == ""
+    assert short_label(result("", "road")) == ""

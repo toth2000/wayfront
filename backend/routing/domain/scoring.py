@@ -18,6 +18,7 @@ from itertools import pairwise
 from routing.domain.models import (
     Checkpoint,
     Driver,
+    EndSegment,
     RiskLevel,
     RouteRisk,
     ScoredCheckpoint,
@@ -59,11 +60,17 @@ def score_route(checkpoints: Sequence[ScoredCheckpoint]) -> RouteRisk:
     unknown_miles = 0.0
     weighted_sum = 0.0
 
-    for a, b in pairwise(checkpoints):
+    ends: list[EndSegment] = []
+    last_index = len(checkpoints) - 2
+    for index, (a, b) in enumerate(pairwise(checkpoints)):
         miles = b.checkpoint.mile - a.checkpoint.mile
         if miles < 0:
             raise ValueError("checkpoint miles must not decrease along the route")
         level = segment_level(a, b)
+        if index == 0:
+            ends.append(EndSegment(a, level, miles, index))
+        if index == last_index:
+            ends.append(EndSegment(b, level, miles, index))
         if level is None:
             unknown_miles += miles
             continue
@@ -88,4 +95,7 @@ def score_route(checkpoints: Sequence[ScoredCheckpoint]) -> RouteRisk:
         avg_risk=weighted_sum / known_miles if known_miles > 0 else None,
         blocked=any(c.level is RiskLevel.NO_TRAVEL for c in checkpoints),
         driver_miles=driver_miles,
+        first_segment=ends[0],
+        last_segment=ends[-1],
+        no_travel_checkpoints=sum(1 for c in checkpoints if c.level is RiskLevel.NO_TRAVEL),
     )

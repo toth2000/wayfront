@@ -113,6 +113,16 @@ class ScoredCheckpoint:
 
 
 @dataclass(frozen=True, slots=True)
+class EndSegment:
+    """The stretch between a route's origin (or destination) and the nearest checkpoint."""
+
+    endpoint: ScoredCheckpoint  # the origin or destination itself
+    level: RiskLevel | None  # the stretch's level; None if unknown
+    miles: float
+    index: int  # position among the route's segments; one segment is both ends on a short route
+
+
+@dataclass(frozen=True, slots=True)
 class RouteRisk:
     """Aggregated risk for a whole route."""
 
@@ -125,6 +135,9 @@ class RouteRisk:
     # Miles at each level attributed to each factor that set it. A segment counts for every
     # driver of the endpoint(s) that gave it its level, so drivers can overlap.
     driver_miles: dict[RiskLevel, dict[Driver, float]] = field(default_factory=dict, hash=False)
+    first_segment: EndSegment | None = None
+    last_segment: EndSegment | None = None
+    no_travel_checkpoints: int = 0
 
     def miles(self, level: RiskLevel) -> float:
         return self.miles_per_level.get(level, 0.0)
