@@ -17,11 +17,18 @@ ALLOWED_HOSTS = [
 ]
 
 INSTALLED_APPS = [
+    "corsheaders",
     "rest_framework",
     "routing",
 ]
 
+# CORS goes first so even responses generated further down (e.g. CommonMiddleware redirects)
+# carry the headers. GZip comes before anything else that writes the body, so it compresses
+# the final response; route geometry and heatmap frames compress well.
 MIDDLEWARE = [
+    "corsheaders.middleware.CorsMiddleware",
+    "config.middleware.TimingAllowOriginMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.common.CommonMiddleware",
 ]
@@ -41,6 +48,21 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [],
     "DEFAULT_PERMISSION_CLASSES": [],
     "UNAUTHENTICATED_USER": None,
+    "EXCEPTION_HANDLER": "routing.api.exceptions.handle_exception",
+}
+
+CORS_ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.environ.get("HAULCAST_CORS_ORIGINS", "http://localhost:5173").split(",")
+    if o.strip()
+]
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "plain"}},
+    "loggers": {"routing": {"handlers": ["console"], "level": "INFO", "propagate": False}},
 }
 
 # Routing APIs return car travel times; trucks are slower.

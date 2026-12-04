@@ -27,8 +27,10 @@ from routing.clients.base import (
     LatLon,
     RateLimitedError,
     WeatherServiceBusyError,
+    current_stats,
     json_body,
     send_with_retries,
+    submit,
 )
 from routing.domain.models import WeatherSample
 
@@ -64,6 +66,11 @@ def snap(lat: float, lon: float) -> LatLon:
 def _cell_key(cell: LatLon) -> LatLon:
     # Normalise float noise (e.g. 39.300000000000004) so equal cells hash equal.
     return LatLon(round(cell.lat, 1), round(cell.lon, 1))
+
+
+def cell_of(lat: float, lon: float) -> LatLon:
+    """The key :meth:`OpenMeteoClient.hourly` uses for the cell containing (lat, lon)."""
+    return _cell_key(snap(lat, lon))
 
 
 def floor_hour(t: datetime) -> datetime:
@@ -149,6 +156,10 @@ class OpenMeteoClient:
                 else:
                     missing.append(cell)
 
+        stats = current_stats()
+        if stats is not None:
+            stats.add_weather_cache(hits=len(cells) - len(missing), misses=len(missing))
+
         if missing:
             fetch_end = min(end_h, self.last_forecast_hour())
             fetched = self._fetch(missing, start_h, fetch_end) if start_h <= fetch_end else {}
@@ -204,7 +215,8 @@ class OpenMeteoClient:
             parts = [self._fetch_chunk(chunks[0], start, end)]
         else:
             with ThreadPoolExecutor(max_workers=min(self._max_workers, len(chunks))) as pool:
-                parts = list(pool.map(lambda c: self._fetch_chunk(c, start, end), chunks))
+                futures = [submit(pool, self._fetch_chunk, c, start, end) for c in chunks]
+                parts = [f.result() for f in futures]
         merged: dict[LatLon, dict[datetime, WeatherSample | None]] = {}
         for part in parts:
             merged.update(part)

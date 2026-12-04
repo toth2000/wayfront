@@ -16,12 +16,12 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from routing.domain.models import RiskLevel, RouteOption
+from routing.domain.models import Driver, RiskLevel, RouteOption
 
 RankingKey = tuple[bool, float, float, float, float, float, int, str]
 
 # Positions in RankingKey.
-_BLOCKED, _AVG, _DURATION = 0, 5, 6
+_BLOCKED, _HIGH, _AVG, _DURATION = 0, 3, 5, 6
 
 
 def ranking_key(option: RouteOption) -> RankingKey:
@@ -92,10 +92,21 @@ def _compare(best: RouteOption, other: RouteOption) -> str:
         named_time = _time_clause(best.duration_s - other.duration_s, subject=best.name)
         return f"{best.name} avoids the No Travel conditions that block {other.name}; {named_time}."
 
+    # The winner is slower and wins only on High miles or average risk: the strict order lets a
+    # short risky stretch outweigh hours of driving, so say exactly what it avoids.
+    slower = bk[_DURATION] > ok[_DURATION]
+
     for index, label in _LEVEL_KEYS:
         if bk[index] != ok[index]:
+            if slower and index == _HIGH:
+                return _tradeoff(best, other, RiskLevel.HIGH)
             b, o = _fmt_pair(bk[index], ok[index])
             return f"{best.name} has {b} {label} vs {o} on {other.name}; {time}."
+
+    if bk[_AVG] != ok[_AVG] and slower:
+        for level in (RiskLevel.HIGH, RiskLevel.MODERATE):
+            if round(other.risk.miles(level), 1) > round(best.risk.miles(level), 1):
+                return _tradeoff(best, other, level)
 
     if bk[_AVG] != ok[_AVG]:
         b_avg, o_avg = best.risk.avg_risk, other.risk.avg_risk
@@ -116,6 +127,36 @@ def _compare(best: RouteOption, other: RouteOption) -> str:
         f"{best.name} and {other.name} are equal on weather risk and travel time; "
         f"{best.name} is listed first."
     )
+
+
+def _tradeoff(best: RouteOption, other: RouteOption, level: RiskLevel) -> str:
+    """E.g. "Route C avoids 50 Moderate miles of rain on Route A; Route C is 2 h slower"."""
+    b_miles, o_miles = best.risk.miles(level), other.risk.miles(level)
+    factors = _driver_phrase(other.risk.dominant_drivers(level))
+    slower = _time_clause(best.duration_s - other.duration_s, subject=best.name)
+    if round(b_miles, 1) == 0:
+        of = f" of {factors}" if factors else ""
+        return (
+            f"{best.name} avoids {_fmt_one(o_miles)} {level.label} miles{of} on {other.name}; "
+            f"{slower}."
+        )
+    b, o = _fmt_pair(b_miles, o_miles)
+    why = f" ({factors})" if factors else ""
+    return f"{best.name} has {b} {level.label} miles vs {o} on {other.name}{why}; {slower}."
+
+
+def _driver_phrase(drivers: Sequence[Driver]) -> str:
+    # A load rule only ever lifts wind, so "wind" alongside "load" reads as one factor.
+    names = [d.value for d in drivers if not (d is Driver.WIND and Driver.LOAD in drivers)]
+    names = ["wind at this load" if n == Driver.LOAD.value else n for n in names]
+    return " and ".join(names)
+
+
+def fastest(options: Sequence[RouteOption]) -> RouteOption:
+    """Shortest truck travel time; route id breaks ties (same rounding as the ranking)."""
+    if not options:
+        raise ValueError("need at least one route")
+    return min(options, key=lambda o: (round(o.duration_s), o.route_id))
 
 
 def _time_clause(diff_s: float, subject: str = "it") -> str:

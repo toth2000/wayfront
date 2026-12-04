@@ -122,9 +122,20 @@ class RouteRisk:
     unknown_checkpoints: int
     avg_risk: float | None  # distance-weighted over known segments; None if nothing is known
     blocked: bool  # any No Travel checkpoint
+    # Miles at each level attributed to each factor that set it. A segment counts for every
+    # driver of the endpoint(s) that gave it its level, so drivers can overlap.
+    driver_miles: dict[RiskLevel, dict[Driver, float]] = field(default_factory=dict, hash=False)
 
     def miles(self, level: RiskLevel) -> float:
         return self.miles_per_level.get(level, 0.0)
+
+    def dominant_drivers(self, level: RiskLevel) -> tuple[Driver, ...]:
+        """The factor(s) behind the most miles at ``level`` (ties kept), in Driver order."""
+        by_driver = self.driver_miles.get(level, {})
+        if not by_driver:
+            return ()
+        top = max(by_driver.values())
+        return tuple(d for d in Driver if by_driver.get(d, -1.0) >= top - 0.05)
 
 
 @dataclass(frozen=True, slots=True)

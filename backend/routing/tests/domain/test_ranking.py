@@ -3,8 +3,9 @@ import math
 
 import pytest
 
-from routing.domain.models import RiskLevel, RouteOption, RouteRisk
+from routing.domain.models import Driver, RiskLevel, RouteOption, RouteRisk
 from routing.domain.ranking import (
+    fastest,
     format_duration,
     ranking_key,
     recommend,
@@ -25,11 +26,13 @@ def option(
     nt: float = 0,
     severe: float = 0,
     high: float = 0,
+    moderate: float = 0,
     unknown: float = 0,
     avg: float | None = 0.5,
     duration_min: float = 600,
+    drivers: dict[RiskLevel, dict[Driver, float]] | None = None,
 ) -> RouteOption:
-    miles = {L: 0.0, M: 0.0, H: float(high), S: float(severe), NT: float(nt)}
+    miles = {L: 0.0, M: float(moderate), H: float(high), S: float(severe), NT: float(nt)}
     miles[L] = max(0.0, 1000 - sum(miles.values()) - unknown)
     risk = RouteRisk(
         total_miles=1000,
@@ -38,6 +41,7 @@ def option(
         unknown_checkpoints=1 if unknown else 0,
         avg_risk=avg,
         blocked=nt > 0,
+        driver_miles=drivers or {},
     )
     return RouteOption(route_id, f"Route {route_id}", duration_min * 60, risk)
 
@@ -266,3 +270,90 @@ def test_single_route() -> None:
 )
 def test_format_duration(seconds: float, text: str) -> None:
     assert format_duration(seconds) == text
+
+
+# --- Trade-off reasons: a slower winner names what it avoids --------------------------------
+
+W, R, SN, LD = Driver.WIND, Driver.RAIN, Driver.SNOW, Driver.LOAD
+
+
+def test_slower_winner_on_average_risk_names_the_moderate_rain_miles() -> None:
+    a = option("A", moderate=50, avg=0.05, duration_min=600, drivers={M: {R: 50}})
+    c = option("C", avg=0.0, duration_min=717)
+    assert recommend([a, c]).reasons == [
+        "Route C avoids 50 Moderate miles of rain on Route A; Route C is 1 h 57 min slower."
+    ]
+
+
+def test_slower_winner_on_high_miles_names_the_factor() -> None:
+    a = option("A", high=30, duration_min=600, drivers={H: {SN: 30, W: 10}})
+    b = option("B", high=0, duration_min=640)
+    assert recommend([a, b]).reasons == [
+        "Route B avoids 30 High miles of snow on Route A; Route B is 40 min slower."
+    ]
+
+
+def test_slower_winner_with_some_miles_of_its_own() -> None:
+    a = option("A", high=120, duration_min=600, drivers={H: {W: 120}})
+    b = option("B", high=15, duration_min=610)
+    assert recommend([a, b]).reasons == [
+        "Route B has 15 High miles vs 120 on Route A (wind); Route B is 10 min slower."
+    ]
+
+
+def test_tied_drivers_are_both_named() -> None:
+    a = option("A", moderate=40, avg=0.04, duration_min=600, drivers={M: {R: 40, SN: 40}})
+    b = option("B", avg=0.0, duration_min=630)
+    assert recommend([a, b]).reasons[0] == (
+        "Route B avoids 40 Moderate miles of rain and snow on Route A; Route B is 30 min slower."
+    )
+
+
+def test_load_driven_wind_is_named_as_such() -> None:
+    a = option("A", high=25, duration_min=600, drivers={H: {W: 25, LD: 25}})
+    b = option("B", duration_min=620)
+    assert recommend([a, b]).reasons[0] == (
+        "Route B avoids 25 High miles of wind at this load on Route A; Route B is 20 min slower."
+    )
+
+
+def test_average_risk_tradeoff_names_the_worst_level_that_differs() -> None:
+    a = option("A", high=5, moderate=10, avg=0.3, duration_min=600, drivers={H: {W: 5}})
+    b = option("B", high=5, moderate=40, avg=0.2, duration_min=650)
+    # High miles tie, so the High line is not the reason; B has more Moderate miles than A,
+    # so nothing is "avoided" at a named level: fall back to the average-risk sentence.
+    assert "lower average risk" in recommend([a, b]).reasons[0]
+
+
+def test_tradeoff_without_driver_data_still_names_miles_and_level() -> None:
+    a = option("A", moderate=50, avg=0.05, duration_min=600)
+    b = option("B", avg=0.0, duration_min=660)
+    assert recommend([a, b]).reasons[0] == (
+        "Route B avoids 50 Moderate miles on Route A; Route B is 1 h slower."
+    )
+
+
+def test_faster_winner_keeps_the_plain_comparison() -> None:
+    a = option("A", moderate=50, avg=0.05, duration_min=700, drivers={M: {R: 50}})
+    b = option("B", avg=0.0, duration_min=600)
+    assert "lower average risk" in recommend([a, b]).reasons[0]
+
+
+# --- Fastest route ------------------------------------------------------------------------
+
+
+def test_fastest_route() -> None:
+    a = option("A", duration_min=600)
+    b = option("B", duration_min=550)
+    assert fastest([a, b]).route_id == "B"
+
+
+def test_fastest_ties_break_by_id() -> None:
+    b = option("B", duration_min=600)
+    a = option("A", duration_min=600.001)  # under a second apart: a tie
+    assert fastest([b, a]).route_id == "A"
+
+
+def test_fastest_needs_a_route() -> None:
+    with pytest.raises(ValueError):
+        fastest([])

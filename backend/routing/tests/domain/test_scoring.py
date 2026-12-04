@@ -5,6 +5,7 @@ import pytest
 from routing.domain.models import (
     Assessment,
     Checkpoint,
+    Driver,
     RiskLevel,
     ScoredCheckpoint,
     WeatherSample,
@@ -21,12 +22,12 @@ L, M, H, S, NT = (
 T0 = datetime(2026, 12, 5, 14, 0, tzinfo=UTC)
 
 
-def cp(mile: float, level: RiskLevel | None) -> ScoredCheckpoint:
+def cp(mile: float, level: RiskLevel | None, *drivers: Driver) -> ScoredCheckpoint:
     checkpoint = Checkpoint(lat=40.0, lon=-100.0, mile=mile, eta=T0 + timedelta(minutes=mile))
     if level is None:
         return ScoredCheckpoint(checkpoint, None, None)
     weather = WeatherSample(T0, wind_mph=0, gust_mph=None, rain_in_hr=0, snow_in_hr=0)
-    return ScoredCheckpoint(checkpoint, weather, Assessment(level, ()))
+    return ScoredCheckpoint(checkpoint, weather, Assessment(level, drivers))
 
 
 @pytest.mark.parametrize(
@@ -147,3 +148,32 @@ def test_needs_two_checkpoints() -> None:
 def test_miles_must_not_decrease() -> None:
     with pytest.raises(ValueError):
         score_route([cp(0, L), cp(10, L), cp(5, L)])
+
+
+W, R, SN, LD = Driver.WIND, Driver.RAIN, Driver.SNOW, Driver.LOAD
+
+
+def test_driver_miles_follow_the_endpoint_that_set_the_level() -> None:
+    # 0-10: High from the rain endpoint. 10-20: Moderate (wind at 20 is the worse end).
+    # 20-30: Moderate from both ends (wind and snow).
+    risk = score_route([cp(0, H, R), cp(10, L), cp(20, M, W), cp(30, M, SN)])
+    assert risk.driver_miles[H] == {R: pytest.approx(10)}
+    assert risk.driver_miles[M] == {W: pytest.approx(20), SN: pytest.approx(10)}
+    assert risk.dominant_drivers(M) == (W,)
+    assert risk.dominant_drivers(H) == (R,)
+    assert risk.dominant_drivers(S) == ()
+
+
+def test_dominant_drivers_keep_ties_in_driver_order() -> None:
+    risk = score_route([cp(0, M, SN), cp(10, L), cp(20, M, R)])
+    assert risk.dominant_drivers(M) == (R, SN)
+
+
+def test_load_driver_is_tracked_with_wind() -> None:
+    risk = score_route([cp(0, S, W, LD), cp(15, L)])
+    assert risk.dominant_drivers(S) == (W, LD)
+
+
+def test_unknown_segments_have_no_driver_miles() -> None:
+    risk = score_route([cp(0, H, R), cp(10, None), cp(20, H, R)])
+    assert risk.driver_miles == {}

@@ -255,6 +255,27 @@ def test_struggling_service_stops_synthetic_attempts(error: Exception) -> None:
     assert len(provider.calls) == 2
 
 
+def test_deadline_stops_synthetic_attempts() -> None:
+    now = [0.0]
+
+    def slow_answer(_via: LatLon) -> Route:
+        now[0] += 5.0
+        return NORTH
+
+    provider = FakeProvider([MAIN], via=slow_answer)
+    finder = RouteFinder(provider, clock=lambda: now[0])
+    routes = finder.find_routes(ORIGIN, DESTINATION, deadline=4.0)
+    assert [r.geometry for r in routes] == [MAIN.geometry, NORTH.geometry]
+    assert len(provider.calls) == 2  # direct + one offset; the second offset is past the deadline
+
+
+def test_no_deadline_by_default() -> None:
+    by_side = iter([NORTH, SOUTH])
+    provider = FakeProvider([MAIN], via=lambda _via: next(by_side))
+    finder = RouteFinder(provider, clock=lambda: 1e12)
+    assert len(finder.find_routes(ORIGIN, DESTINATION)) == 3
+
+
 def test_no_direct_route_propagates() -> None:
     class NoRoute(FakeProvider):
         def fetch_routes(

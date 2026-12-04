@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterator
+from concurrent.futures import Executor, Future
+from contextlib import contextmanager
 from typing import NamedTuple
 
 import httpx
@@ -73,6 +77,65 @@ class GeocodingNotFoundError(NotFoundError):
         self.query = query
 
 
+# --- Per-request call counting -------------------------------------------------------------
+
+
+class CallStats:
+    """External HTTP requests (every attempt, retries included) and weather cache use."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.calls: Counter[str] = Counter()
+        self.weather_cache_hits = 0
+        self.weather_cache_misses = 0
+
+    def add_call(self, service: str) -> None:
+        with self._lock:
+            self.calls[service] += 1
+
+    def add_weather_cache(self, hits: int, misses: int) -> None:
+        with self._lock:
+            self.weather_cache_hits += hits
+            self.weather_cache_misses += misses
+
+    def as_dict(self, services: tuple[str, ...] = ()) -> dict[str, int]:
+        """Counts keyed ``nominatim``/``osrm``/``open_meteo``...; ``services`` are always listed."""
+        with self._lock:
+            names = dict.fromkeys((*services, *sorted(self.calls)))
+            out = {name.replace("-", "_"): self.calls.get(name, 0) for name in names}
+            out["weather_cache_hits"] = self.weather_cache_hits
+            out["weather_cache_misses"] = self.weather_cache_misses
+        return out
+
+
+_current_stats: contextvars.ContextVar[CallStats | None] = contextvars.ContextVar(
+    "haulcast_call_stats", default=None
+)
+
+
+@contextmanager
+def track_calls() -> Iterator[CallStats]:
+    """Count external calls made inside the block (including threads started via submit)."""
+    stats = CallStats()
+    token = _current_stats.set(stats)
+    try:
+        yield stats
+    finally:
+        _current_stats.reset(token)
+
+
+def current_stats() -> CallStats | None:
+    return _current_stats.get()
+
+
+def submit[**P, T](
+    pool: Executor, fn: Callable[P, T], *args: P.args, **kwargs: P.kwargs
+) -> Future[T]:
+    """``pool.submit`` that carries the caller's context, so worker calls are still counted."""
+    ctx = contextvars.copy_context()
+    return pool.submit(ctx.run, fn, *args, **kwargs)
+
+
 # --- Rate limiting ------------------------------------------------------------------------
 
 
@@ -131,6 +194,9 @@ def send_with_retries(
     for attempt in range(retries + 1):
         if limiter is not None:
             limiter.acquire()
+        stats = _current_stats.get()
+        if stats is not None:
+            stats.add_call(service)
         try:
             response = client.send(request)
         except httpx.TimeoutException as exc:

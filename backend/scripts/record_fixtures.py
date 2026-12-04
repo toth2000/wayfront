@@ -1,10 +1,11 @@
 """Record the HTTP fixtures the test suite replays. Makes ~10 live calls in total.
 
-    HAULCAST_LIVE_APIS=1 python scripts/record_fixtures.py [--geocoding-only]
+    HAULCAST_LIVE_APIS=1 python scripts/record_fixtures.py [--geocoding-only | --heatmap-only]
 
 Overwrites routing/tests/fixtures/. Respects every usage policy: Nominatim and OSRM go through
 the process-wide 1 req/s limiters, and weather is one batched Open-Meteo call for the trip's
-deduped 0.1 degree cells (50 mi spacing) plus one single-location call.
+deduped 0.1 degree cells (50 mi spacing), one single-location call and one heatmap call for
+the trip's corridor.
 """
 
 from __future__ import annotations
@@ -20,11 +21,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from routing.clients.base import DEFAULT_USER_AGENT, GeocodingNotFoundError, LatLon
-from routing.clients.fixtures import FIXTURES_DIR, RecordingTransport
+from routing.clients.fixtures import FIXTURES_DIR, FixtureTransport, RecordingTransport
 from routing.clients.geocoding_api import DEFAULT_COUNTRY_CODES, NominatimClient
-from routing.clients.routing_api import OSRMProvider, RouteFinder
+from routing.clients.routing_api import OSRMProvider, Route, RouteFinder
 from routing.clients.weather_api import OpenMeteoClient, floor_hour
 from routing.domain.checkpoints import METERS_PER_MILE, build_checkpoints
+from routing.services.geometry import bbox_of, buffer_bbox
+from routing.services.heatmap import build_heatmap
+from routing.services.trip_planner import CORRIDOR_BUFFER_MILES
 
 ORIGIN, DESTINATION = "Denver, CO", "Chicago, IL"
 NOT_FOUND_QUERY = "Qwxzv Plmkt, Zz 00000"
@@ -47,6 +51,16 @@ def record_geocoding(rec: RecordingTransport, user_agent: str) -> tuple[LatLon, 
     return LatLon(origin.lat, origin.lon), LatLon(destination.lat, destination.lon)
 
 
+def record_heatmap(
+    rec: RecordingTransport, user_agent: str, routes: list[Route], departure: datetime
+) -> None:
+    corridor = buffer_bbox(bbox_of(r.geometry.coordinates for r in routes), CORRIDOR_BUFFER_MILES)
+    rec.prefix = "open_meteo/denver_chicago_heatmap"
+    weather = OpenMeteoClient(transport=rec, user_agent=user_agent)
+    heatmap = build_heatmap(weather, corridor, departure, load_lbs=35_000)
+    print(f"heatmap: {len(heatmap.grid)} points, {weather.calls} call(s), bbox {corridor}")
+
+
 def main() -> None:
     if os.environ.get("HAULCAST_LIVE_APIS") != "1":
         sys.exit("Refusing to call live APIs: set HAULCAST_LIVE_APIS=1 to record fixtures.")
@@ -66,6 +80,19 @@ def main() -> None:
         if (origin, destination) != recorded:
             sys.exit(f"Geocoded points moved ({origin}, {destination}): re-record everything.")
         print(f"{len(rec.saved)} live calls recorded; points unchanged.")
+        return
+
+    if "--heatmap-only" in sys.argv:
+        # Replays the recorded routes, so only the one Open-Meteo call is live.
+        trip = json.loads((FIXTURES_DIR / "trips" / "denver_chicago.json").read_text())
+        origin = LatLon(trip["origin"]["lat"], trip["origin"]["lon"])
+        destination = LatLon(trip["destination"]["lat"], trip["destination"]["lon"])
+        replay = OSRMProvider(transport=FixtureTransport(), limiter=None)
+        routes = RouteFinder(replay).find_routes(origin, destination)
+        for old in (FIXTURES_DIR / "open_meteo").glob("denver_chicago_heatmap_*.json"):
+            old.unlink()
+        record_heatmap(rec, user_agent, routes, datetime.fromisoformat(trip["departure_iso"]))
+        print(f"{len(rec.saved)} live call(s) recorded.")
         return
 
     for sub in ("nominatim", "osrm", "open_meteo", "trips"):
@@ -92,6 +119,8 @@ def main() -> None:
     OpenMeteoClient(transport=rec, user_agent=user_agent).hourly(
         [origin], departure, departure + timedelta(hours=2)
     )
+
+    record_heatmap(rec, user_agent, routes, departure)
 
     trip = {
         "recorded_at": recorded_at.isoformat(),

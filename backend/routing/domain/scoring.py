@@ -15,7 +15,14 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
-from routing.domain.models import Checkpoint, RiskLevel, RouteRisk, ScoredCheckpoint, WeatherSample
+from routing.domain.models import (
+    Checkpoint,
+    Driver,
+    RiskLevel,
+    RouteRisk,
+    ScoredCheckpoint,
+    WeatherSample,
+)
 from routing.domain.risk import assess
 
 
@@ -41,6 +48,7 @@ def score_route(checkpoints: Sequence[ScoredCheckpoint]) -> RouteRisk:
         raise ValueError("a route needs at least 2 checkpoints (origin and destination)")
 
     miles_per_level = dict.fromkeys(RiskLevel, 0.0)
+    driver_miles: dict[RiskLevel, dict[Driver, float]] = {}
     unknown_miles = 0.0
     weighted_sum = 0.0
 
@@ -48,12 +56,18 @@ def score_route(checkpoints: Sequence[ScoredCheckpoint]) -> RouteRisk:
         miles = b.checkpoint.mile - a.checkpoint.mile
         if miles < 0:
             raise ValueError("checkpoint miles must not decrease along the route")
-        if a.level is None or b.level is None:
+        if a.assessment is None or b.assessment is None:
             unknown_miles += miles
             continue
-        level = max(a.level, b.level)
+        level = max(a.assessment.level, b.assessment.level)
         miles_per_level[level] += miles
         weighted_sum += level * miles
+        drivers = {
+            d for end in (a.assessment, b.assessment) if end.level == level for d in end.drivers
+        }
+        per_driver = driver_miles.setdefault(level, {})
+        for d in drivers:
+            per_driver[d] = per_driver.get(d, 0.0) + miles
 
     known_miles = sum(miles_per_level.values())
     return RouteRisk(
@@ -63,4 +77,5 @@ def score_route(checkpoints: Sequence[ScoredCheckpoint]) -> RouteRisk:
         unknown_checkpoints=sum(1 for c in checkpoints if c.is_unknown),
         avg_risk=weighted_sum / known_miles if known_miles > 0 else None,
         blocked=any(c.level is RiskLevel.NO_TRAVEL for c in checkpoints),
+        driver_miles=driver_miles,
     )

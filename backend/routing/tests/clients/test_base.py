@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import httpx
 import pytest
 
@@ -7,6 +9,8 @@ from routing.clients.base import (
     UpstreamError,
     UpstreamTimeoutError,
     send_with_retries,
+    submit,
+    track_calls,
 )
 from routing.clients.fixtures import (
     FixtureTransport,
@@ -14,7 +18,7 @@ from routing.clients.fixtures import (
     RecordingTransport,
     fixture_key,
 )
-from routing.tests.clients.helpers import CountingLimiter, Scripted, SleepRecorder
+from routing.tests.clients.helpers import CountingLimiter, Scripted, SleepRecorder, no_sleep
 
 URL = "https://example.test/api"
 
@@ -153,3 +157,39 @@ def test_recording_then_replaying_round_trips(tmp_path: object) -> None:
 def test_conftest_blocks_real_network() -> None:
     with pytest.raises(RuntimeError, match="forbidden"):
         httpx.get("https://example.com")
+
+
+# --- Per-request call counting -------------------------------------------------------------
+
+
+def test_calls_are_counted_per_service_including_worker_threads() -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+
+    def call(service: str) -> None:
+        send_with_retries(client, client.build_request("GET", "https://x.test"), service=service)
+
+    with track_calls() as stats:
+        call("osrm")
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for f in [submit(pool, call, "nominatim"), submit(pool, call, "nominatim")]:
+                f.result()
+        stats.add_weather_cache(hits=3, misses=4)
+    call("osrm")  # outside the block: not counted
+
+    assert stats.as_dict(("nominatim", "osrm", "open-meteo")) == {
+        "nominatim": 2,
+        "osrm": 1,
+        "open_meteo": 0,
+        "weather_cache_hits": 3,
+        "weather_cache_misses": 4,
+    }
+
+
+def test_every_retry_attempt_counts_as_a_call() -> None:
+    transport = Scripted(httpx.Response(503), httpx.Response(200))
+    client = httpx.Client(transport=transport)
+    with track_calls() as stats:
+        send_with_retries(
+            client, client.build_request("GET", "https://x.test"), service="osrm", sleep=no_sleep
+        )
+    assert stats.calls["osrm"] == 2

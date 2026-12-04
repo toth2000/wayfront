@@ -414,15 +414,24 @@ class RouteFinder:
         count: int = ROUTE_COUNT,
         offset_fractions: Sequence[float] = OFFSET_FRACTIONS,
         overlap_threshold: float = OVERLAP_THRESHOLD,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.provider = provider
         self.count = count
         self.offset_fractions = tuple(offset_fractions)
         self.overlap_threshold = overlap_threshold
+        self._clock = clock
 
-    def find_routes(self, origin: LatLon, destination: LatLon) -> list[Route]:
+    def find_routes(
+        self, origin: LatLon, destination: LatLon, *, deadline: float | None = None
+    ) -> list[Route]:
         """Raises NoRouteError if even the direct route fails. May return fewer than ``count``
-        routes when no distinct alternative exists (e.g. very short trips); callers warn."""
+        routes when no distinct alternative exists (e.g. very short trips); callers warn.
+
+        ``deadline`` (on this finder's monotonic clock) stops synthetic attempts once passed:
+        each one is a rate-limited call, and the whole request must finish well inside the
+        API gateway timeout.
+        """
         accepted: list[Route] = []
         for route in self.provider.fetch_routes([origin, destination], alternatives=self.count):
             self._accept_if_distinct(route, accepted)
@@ -430,6 +439,9 @@ class RouteFinder:
                 return accepted
 
         for via in offset_waypoints(accepted[0].geometry, self.offset_fractions):
+            if deadline is not None and self._clock() >= deadline:
+                logger.warning("synthetic routes stopped: time budget used up")
+                break
             try:
                 routes = self.provider.fetch_routes([origin, via, destination])
             except (NotFoundError, InvalidResponseError) as exc:
