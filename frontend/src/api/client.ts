@@ -1,8 +1,16 @@
-import type { ApiErrorBody, PlaceSuggestion, PlanRequest, PlanResponse } from './types'
+import type {
+  ApiErrorBody,
+  HeatmapRequest,
+  HeatmapResponse,
+  PlaceSuggestion,
+  PlanRequest,
+  PlanResponse,
+} from './types'
 
 const BASE_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '')
 // Planning makes several upstream calls; the API gateway gives up at 29 s.
 const PLAN_TIMEOUT_MS = 30_000
+const HEATMAP_TIMEOUT_MS = 30_000
 const PLACES_TIMEOUT_MS = 8_000
 
 export class ApiError extends Error {
@@ -73,6 +81,16 @@ export function postPlan(request: PlanRequest): Promise<PlanResponse> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
     timeoutMs: PLAN_TIMEOUT_MS,
+  })
+}
+
+export function postHeatmap(request: HeatmapRequest, signal?: AbortSignal): Promise<HeatmapResponse> {
+  return requestJson<HeatmapResponse>('/api/heatmap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    timeoutMs: HEATMAP_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
   })
 }
 

@@ -272,6 +272,183 @@ a {
   white-space: nowrap;
 }
 
+/* --- Forecast timeline -------------------------------------------------------------------- */
+
+.timeline {
+  --thumb: 16px;
+
+  position: absolute;
+  left: 262px;
+  right: 10px;
+  bottom: 28px;
+  max-width: 640px;
+  margin-left: auto;
+  padding: 8px 12px 6px;
+  font-size: 12.5px;
+  background: rgb(255 255 255 / 0.95);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.08);
+}
+
+.timeline__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.timeline__play {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 12px;
+  color: #fff;
+  background: var(--brand);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.timeline__play:hover {
+  background: var(--brand-hover);
+}
+
+.timeline__label {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline__truck {
+  color: var(--text-muted);
+}
+
+.timeline__toggle {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.timeline__track {
+  position: relative;
+  padding-bottom: 14px;
+}
+
+.timeline__track input[type='range'] {
+  width: 100%;
+  margin: 6px 0 0;
+  accent-color: var(--brand);
+}
+
+.timeline__marks {
+  position: absolute;
+  inset: auto 0 0;
+  height: 14px;
+  pointer-events: none;
+}
+
+/* Thumb centers run from half a thumb in to half a thumb short of the end. */
+.timeline__mark {
+  position: absolute;
+  top: 0;
+  left: calc(var(--thumb) / 2 + (100% - var(--thumb)) * var(--at));
+  transform: translateX(-50%);
+  font-size: 10.5px;
+  line-height: 14px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.timeline__mark::before {
+  content: '';
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  width: 2px;
+  height: 5px;
+  background: currentcolor;
+}
+
+.timeline__mark--depart {
+  color: #111827;
+}
+
+.timeline__mark--arrive {
+  color: var(--brand);
+}
+
+.timeline__status {
+  min-height: 0;
+  margin: 2px 0 0;
+  color: var(--text-muted);
+}
+
+.timeline__status:empty {
+  display: none;
+}
+
+.timeline__error {
+  color: var(--error);
+}
+
+.link-button {
+  padding: 0;
+  font: inherit;
+  color: var(--focus);
+  text-decoration: underline;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.truck {
+  width: 14px;
+  height: 14px;
+  background: #111827;
+  border: 3px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px #111827, 0 1px 4px rgb(0 0 0 / 0.35);
+}
+
+.truck--legend {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-width: 2px;
+}
+
+.heat-swatch {
+  flex: none;
+  display: inline-block;
+  width: 22px;
+  height: 11px;
+  border-radius: 3px;
+  background: radial-gradient(circle at 30% 50%, rgb(215 48 44 / 0.55), transparent 60%),
+    radial-gradient(circle at 70% 50%, rgb(227 181 5 / 0.55), transparent 60%), rgb(47 158 91 / 0.15);
+}
+
+@media (max-width: 900px) {
+  .timeline {
+    top: 8px;
+    bottom: auto;
+    left: 50px;
+    right: 8px;
+    max-width: none;
+    padding: 6px 10px 4px;
+  }
+
+  .timeline__truck {
+    display: none;
+  }
+}
+
 .pin--start {
   background: #111827;
 }

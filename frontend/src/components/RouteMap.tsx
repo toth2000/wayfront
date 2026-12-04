@@ -16,10 +16,16 @@ import Map, {
   Source,
 } from 'react-map-gl/maplibre'
 
+import type { ApiError } from '../api/client'
 import type { PlanResponse } from '../api/types'
+import type { HeatmapFrames } from '../utils/heatmapData'
+import { sliderHours } from '../utils/heatmapData'
 import { checkpointFeatures, riskSegmentFeatures, routeFeatures, routesBounds } from '../utils/mapData'
 import { LEVEL_COLOR, UNKNOWN_COLOR } from '../utils/risk'
+import { TimelineStore } from '../utils/timeline'
 import { CheckpointPopup } from './CheckpointPopup'
+import { CorridorLayers } from './CorridorLayers'
+import { HeatmapSlider } from './HeatmapSlider'
 import { Legend } from './Legend'
 
 const MAP_STYLE = 'https://tiles.openfreemap.org/styles/positron'
@@ -84,13 +90,21 @@ const checkpointLayer: LayerProps = {
 
 const INTERACTIVE_LAYERS = ['checkpoints', 'route-hit']
 
+export interface HeatmapQuery {
+  data: HeatmapFrames | undefined
+  isFetching: boolean
+  error: ApiError | null
+  refetch: () => unknown
+}
+
 interface Props {
   plan: PlanResponse | null
   selectedRouteId: string | null
   onSelectRoute: (id: string) => void
+  heatmap: HeatmapQuery
 }
 
-export default function RouteMap({ plan, selectedRouteId, onSelectRoute }: Props) {
+export default function RouteMap({ plan, selectedRouteId, onSelectRoute, heatmap }: Props) {
   const mapRef = useRef<MapRef>(null)
   const [mapLoaded, setMapLoaded] = useState(false)
   const [hovering, setHovering] = useState(false)
@@ -103,6 +117,16 @@ export default function RouteMap({ plan, selectedRouteId, onSelectRoute }: Props
   const routeData = useMemo(() => routeFeatures(routes, selectedRouteId), [routes, selectedRouteId])
   const segmentData = useMemo(() => riskSegmentFeatures(selected), [selected])
   const checkpointData = useMemo(() => checkpointFeatures(selected), [selected])
+
+  // A new plan starts the slider again at its departure hour.
+  const timeline = useMemo(() => (plan ? new TimelineStore() : null), [plan])
+  useEffect(() => () => timeline?.dispose(), [timeline])
+  const hours = useMemo(() => (plan ? sliderHours(plan.departure_iso) : []), [plan])
+  const retryHeatmap = heatmap.refetch
+  const heatmapStatus = useMemo(
+    () => ({ loading: heatmap.isFetching, error: heatmap.isFetching ? null : heatmap.error, retry: () => void retryHeatmap() }),
+    [heatmap.isFetching, heatmap.error, retryHeatmap],
+  )
 
   useEffect(() => {
     const map = mapRef.current
@@ -159,6 +183,17 @@ export default function RouteMap({ plan, selectedRouteId, onSelectRoute }: Props
           <Layer {...checkpointLayer} />
         </Source>
 
+        {timeline && (
+          <CorridorLayers
+            store={timeline}
+            hours={hours}
+            heatmap={heatmap.data}
+            route={selected}
+            levelColor={levelColor}
+            beforeId={routeHitLayer.id ?? 'route-hit'}
+          />
+        )}
+
         {plan && (
           <>
             <Marker longitude={plan.origin.lon} latitude={plan.origin.lat} anchor="bottom">
@@ -185,6 +220,16 @@ export default function RouteMap({ plan, selectedRouteId, onSelectRoute }: Props
         )}
       </Map>
       <Legend />
+      {plan && timeline && (
+        <HeatmapSlider
+          store={timeline}
+          hours={hours}
+          departureIso={plan.departure_iso}
+          route={selected}
+          timeZone={plan.origin_timezone}
+          heatmap={heatmapStatus}
+        />
+      )}
     </div>
   )
 }

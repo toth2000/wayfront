@@ -25,6 +25,14 @@ export function Legend() {
           <span className="line-swatch line-swatch--muted" />
           Other routes (click to select)
         </li>
+        <li>
+          <span className="heat-swatch" />
+          Corridor forecast at the slider time
+        </li>
+        <li>
+          <span className="truck truck--legend" />
+          Truck at the slider time
+        </li>
       </ul>
       <WeatherAttribution />
     </div>

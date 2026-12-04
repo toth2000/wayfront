@@ -5,6 +5,7 @@ import { MapErrorBoundary } from './components/MapErrorBoundary'
 import { RouteList } from './components/RouteList'
 import { TripForm } from './components/TripForm'
 import { WeatherAttribution } from './components/WeatherAttribution'
+import { useHeatmap } from './hooks/useHeatmap'
 import { useTripPlan } from './hooks/useTripPlan'
 
 // MapLibre is most of the JavaScript; loading it separately lets the form appear at once.
@@ -13,6 +14,8 @@ const RouteMap = lazy(() => import('./components/RouteMap'))
 export default function App() {
   const planMutation = useTripPlan()
   const [plan, setPlan] = useState<PlanResponse | null>(null)
+  // Needs the plan's corridor, so it starts the moment the plan arrives; the routes show meanwhile.
+  const heatmap = useHeatmap(plan)
   // The chosen route belongs to the plan it was chosen on; a new plan starts on its recommendation.
   const [choice, setChoice] = useState<{ plan: PlanResponse; routeId: string } | null>(null)
 
@@ -32,7 +35,7 @@ export default function App() {
         <div className="map-pane">
           <MapErrorBoundary>
             <Suspense fallback={<div className="map-fallback">Loading map…</div>}>
-              <RouteMap plan={plan} selectedRouteId={selectedRouteId} onSelectRoute={selectRoute} />
+              <RouteMap plan={plan} selectedRouteId={selectedRouteId} onSelectRoute={selectRoute} heatmap={heatmap} />
             </Suspense>
           </MapErrorBoundary>
         </div>

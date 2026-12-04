@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   server: {
     // Same-origin /api in development, so the browser needs no CORS round trip.
-    proxy: { '/api': 'http://127.0.0.1:8000' },
+    proxy: { '/api': process.env.HAULCAST_API_URL ?? 'http://127.0.0.1:8000' },
   },
   build: {
     // MapLibre alone is ~1.1 MB minified; it is lazy-loaded with the map, after the form.
