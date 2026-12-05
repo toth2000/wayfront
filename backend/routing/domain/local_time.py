@@ -7,11 +7,14 @@ missing (clocks jump forward) or occur twice (clocks fall back):
 - a missing time is rejected rather than silently shifted, so the plan never starts an hour
   away from what the driver typed;
 - a repeated time means its first occurrence, the earlier of the two departures.
+
+Elapsed driving time is added in UTC: aware arithmetic in a ``ZoneInfo`` zone is wall-clock
+arithmetic, which would make a trip across a DST change an hour too short or too long.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 
@@ -30,3 +33,10 @@ def localize(wall: datetime, zone: ZoneInfo) -> datetime:
             f"{wall:%Y-%m-%d %H:%M} does not exist in {zone.key}: clocks skip forward then."
         )
     return first
+
+
+def add_elapsed(t: datetime, elapsed: timedelta) -> datetime:
+    """``t`` plus real elapsed time, expressed in ``t``'s own zone."""
+    if t.tzinfo is None:
+        raise ValueError("datetime must be timezone-aware")
+    return (t.astimezone(UTC) + elapsed).astimezone(t.tzinfo)

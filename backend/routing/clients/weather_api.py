@@ -32,6 +32,7 @@ from routing.clients.base import (
     send_with_retries,
     submit,
 )
+from routing.domain.local_time import add_elapsed
 from routing.domain.models import WeatherSample
 
 SERVICE = "open-meteo"
@@ -81,7 +82,7 @@ def floor_hour(t: datetime) -> datetime:
 
 def nearest_hour(t: datetime) -> datetime:
     """The forecast hour nearest ``t`` (UTC). Exactly half past rounds up."""
-    return floor_hour(t + timedelta(minutes=30))
+    return floor_hour(add_elapsed(t, timedelta(minutes=30)))
 
 
 class OpenMeteoClient:

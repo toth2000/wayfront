@@ -1,11 +1,15 @@
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from routing.clients.weather_api import nearest_hour
 from routing.domain.checkpoints import METERS_PER_MILE, build_checkpoints
 from routing.domain.models import RouteGeometry
+from routing.domain.scoring import nearest_forecast_hour
 
 DEPART = datetime(2026, 12, 5, 14, 0, tzinfo=UTC)
+CHICAGO = ZoneInfo("America/Chicago")
 
 
 def straight_route(miles: int, seconds_per_mile: float = 60.0) -> RouteGeometry:
@@ -62,6 +66,53 @@ def test_eta_applies_truck_duration_factor() -> None:
     cps = build_checkpoints(straight_route(100), 50, DEPART, duration_factor=1.10)
     assert cps[1].eta == DEPART + timedelta(seconds=50 * 60 * 1.10)
     assert cps[2].eta == DEPART + timedelta(seconds=100 * 60 * 1.10)
+
+
+@pytest.mark.parametrize(
+    ("depart", "arrival_utc", "arrival_local"),
+    [
+        # Clocks jump 02:00 CST -> 03:00 CDT: 3 h of driving ends at 04:30 local.
+        (
+            datetime(2027, 3, 14, 0, 30, tzinfo=CHICAGO),
+            datetime(2027, 3, 14, 9, 30, tzinfo=UTC),
+            "2027-03-14T04:30:00-05:00",
+        ),
+        # Clocks fall 02:00 CDT -> 01:00 CST: 3 h of driving ends at 02:30 local.
+        (
+            datetime(2027, 11, 7, 0, 30, tzinfo=CHICAGO),
+            datetime(2027, 11, 7, 8, 30, tzinfo=UTC),
+            "2027-11-07T02:30:00-06:00",
+        ),
+    ],
+)
+def test_eta_counts_real_hours_across_a_dst_change(
+    depart: datetime, arrival_utc: datetime, arrival_local: str
+) -> None:
+    cps = build_checkpoints(straight_route(180), 50, depart, duration_factor=1.0)
+    arrival = cps[-1].eta
+    assert arrival == arrival_utc
+    assert arrival.isoformat() == arrival_local
+    assert arrival.tzinfo is CHICAGO
+
+
+def test_forecast_hour_after_a_dst_change_matches_real_utc_time() -> None:
+    depart = datetime(2027, 3, 14, 0, 30, tzinfo=CHICAGO)  # 06:30Z
+    cps = build_checkpoints(straight_route(180), 50, depart, duration_factor=1.0)
+    after_change = next(c for c in cps if round(c.mile, 6) == 150)  # 2.5 h in: 09:00Z, 04:00 CDT
+    assert after_change.eta.isoformat() == "2027-03-14T04:00:00-05:00"
+    expected = datetime(2027, 3, 14, 9, tzinfo=UTC)
+    assert nearest_forecast_hour(after_change.eta) == expected
+    assert nearest_hour(after_change.eta) == expected
+
+
+def test_eta_without_a_dst_change_is_unchanged() -> None:
+    depart = datetime(2026, 12, 7, 6, 0, tzinfo=CHICAGO)
+    route = straight_route(1000)
+    # With no DST change, plain aware arithmetic in the local zone is the reference.
+    elapsed = [c.eta - DEPART for c in build_checkpoints(route, 10, DEPART)]
+    local = build_checkpoints(route, 10, depart)
+    assert [c.eta.isoformat() for c in local] == [(depart + e).isoformat() for e in elapsed]
+    assert all(c.eta.tzinfo is CHICAGO for c in local)
 
 
 def test_position_and_eta_are_interpolated_inside_a_segment() -> None:

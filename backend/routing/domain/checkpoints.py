@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from routing.domain.local_time import add_elapsed
 from routing.domain.models import Checkpoint, RouteGeometry
 
 METERS_PER_MILE = 1609.344
@@ -40,7 +41,7 @@ def build_checkpoints(
     coords = geometry.coordinates
 
     def make(lon: float, lat: float, dist_m: float, dur_s: float) -> Checkpoint:
-        eta = departure + timedelta(seconds=dur_s * duration_factor)
+        eta = add_elapsed(departure, timedelta(seconds=dur_s * duration_factor))
         return Checkpoint(lat=lat, lon=lon, mile=dist_m / METERS_PER_MILE, eta=eta)
 
     checkpoints = [make(coords[0][0], coords[0][1], 0.0, 0.0)]

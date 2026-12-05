@@ -1,6 +1,7 @@
 import copy
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -320,6 +321,11 @@ def test_window_crossing_the_horizon_is_clamped() -> None:
         (
             datetime(2026, 12, 5, 8, 40, tzinfo=timezone(timedelta(hours=-6))),
             datetime(2026, 12, 5, 15, tzinfo=UTC),
+        ),
+        # 01:45 CDT just before clocks fall back is 06:45 UTC, so 07:00 UTC is nearest.
+        (
+            datetime(2027, 11, 7, 1, 45, tzinfo=ZoneInfo("America/Chicago")),
+            datetime(2027, 11, 7, 7, tzinfo=UTC),
         ),
     ],
 )
